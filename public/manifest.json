@@ -11,14 +11,12 @@
   "theme_color": "#0f172a",
 "icons": [
   {
-    "src": "https://businessdaftarim.vercel.app/icon-192.png",
-    "sizes": "192x192",
+   "src": "https://businessdaftarim .vercel.app/android-chrome-192x192 .png"
     "type": "image/png",
     "purpose": "any maskable"
   },
   {
-    "src": "https://businessdaftarim.vercel.app/icon-512.png",
-    "sizes": "512x512",
+    "src": "https://businessdaftarim .vercel.app/android-chrome-512x512 .png",
     "type": "image/png",
     "purpose": "any maskable"
   }
