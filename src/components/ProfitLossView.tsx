@@ -10,6 +10,7 @@ import {
   getPeopleByKind,
   getPersonalDoc,
   getProds,
+  getYordamchiReports,
   holat,
   isoFromOp,
   kassaAll,
@@ -22,6 +23,7 @@ import {
   ymd,
   type Cur,
   type StatTab,
+  type YordamchiExpense,
 } from '../lib/daftarEngine';
 import type { DaftarRecord } from '../lib/types';
 import { BarListCard, DonutChart } from './DonutChart';
@@ -85,6 +87,9 @@ export function ProfitLossView({
   const [showTafovut, setShowTafovut] = useState(false);
   const [tafMonth, setTafMonth] = useState(ymd().slice(0, 7));
   const [openTafOp, setOpenTafOp] = useState<string | null>(null);
+  const [selectedMarginProd, setSelectedMarginProd] = useState<string | null>(null);
+  const [bitishView, setBitishView] = useState<'daily' | 'prod'>('daily');
+  const [bitishProdFilter, setBitishProdFilter] = useState<string>('all');
 
   // Stock alerts accordion
   const [openAlert, setOpenAlert] = useState<'out' | 'low' | 'dead' | null>(null);
@@ -247,7 +252,6 @@ export function ProfitLossView({
     const sortedOps = [...opsAgg.entries()].sort((a, b) => b[1].qty - a[1].qty);
     const maxOpQty = sortedOps[0]?.[1].qty || 0;
     const minOpQty = sortedOps.length ? sortedOps[sortedOps.length - 1][1].qty : 0;
-    const totalPieces = r2(sortedOps.reduce((s, [, v]) => s + v.qty, 0));
     const laggingOps = sortedOps
       .map(([name, v]) => ({ name, qty: v.qty, sum: v.sum, gap: r2(maxOpQty - v.qty) }))
       .filter((x) => x.gap > 0);
@@ -282,8 +286,8 @@ export function ProfitLossView({
 
         <div className="kpis">
           <div><small>Ish turlari</small><b>{sortedOps.length} xil</b></div>
-          <div><small>Jami bajarildi</small><b className="v">{nf(totalPieces)} dona</b></div>
-          <div><small>Eng ko‘p</small><b className="g">{topOp ? `${topOp.name} (${nf(topOp.qty)})` : '—'}</b></div>
+          <div><small>Me’yor (eng yuqori)</small><b className="v">{nf(maxOpQty)} dona</b></div>
+          <div><small>Eng ko‘p bosqich</small><b className="g">{topOp ? `${topOp.name} (${nf(topOp.qty)})` : '—'}</b></div>
           <div><small>Maksimal farq</small><b className={maxOpQty - minOpQty > 0 ? 'd' : 'g'}>{nf(r2(maxOpQty - minOpQty))} dona</b></div>
         </div>
 
@@ -291,8 +295,8 @@ export function ProfitLossView({
           <div className="empty">Bu oyda ish yozuvlari topilmadi</div>
         ) : (
           <>
-            {/* 1 row per work type aggregating all workers */}
-            <div className="sec">Ish turlari (hamma xodimlar jamlangan)</div>
+            {/* 1 row per work type aggregating all workers (stages are NEVER added together) */}
+            <div className="sec">Ish turlari (har biri alohida, jamlanmaydi)</div>
             <div className="card2" style={{ padding: '4px 10px' }}>
               {sortedOps.map(([opName, v], idx) => {
                 const isExpanded = openTafOp === opName;
@@ -344,8 +348,8 @@ export function ProfitLossView({
               })}
             </div>
 
-            {/* Total counts grid for every work type */}
-            <div className="sec">Umumiy sonlar (barcha ishlar)</div>
+            {/* Individual total counts grid for every work type (NO cross-stage sum) */}
+            <div className="sec">Umumiy sonlar (bosqichlar alohida)</div>
             <div
               className="grid gap-2 mb-2.5"
               style={{ gridTemplateColumns: 'repeat(auto-fill, minmax(112px, 1fr))' }}
@@ -364,20 +368,12 @@ export function ProfitLossView({
                   >
                     <small className="block truncate" style={{ fontSize: 11.5 }}>{opName}</small>
                     <b className={`block text-[15px] ${gap > 0 ? 'd' : 'g'}`}>{nf(v.qty)} dona</b>
+                    <small className={gap > 0 ? 'd' : 'g'} style={{ fontSize: 10.5 }}>
+                      {gap > 0 ? `−${nf(gap)} kam` : '✓ Teng'}
+                    </small>
                   </div>
                 );
               })}
-              <div
-                className="card2"
-                style={{
-                  marginBottom: 0,
-                  padding: '8px 10px',
-                  borderColor: 'rgba(106,53,232,0.55)',
-                }}
-              >
-                <small className="block" style={{ fontSize: 11.5 }}>Jami barchasi</small>
-                <b className="block text-[15px] v">{nf(totalPieces)} dona</b>
-              </div>
             </div>
 
             {/* Exact discrepancy statistics */}
@@ -521,7 +517,7 @@ export function ProfitLossView({
 
   return (
     <div>
-      <h1>Foyda–Ziyon</h1>
+      <h1>Statistika</h1>
 
       <div className="chips wrap">
         {([
@@ -532,8 +528,17 @@ export function ProfitLossView({
           ['me', 'Shaxsiy'],
           ['x', 'Xodimlar'],
           ['p', 'Mahsulot'],
+          ['tm', 'Tovar marjasi'],
         ] as Array<[StatTab, string]>).map(([k, label]) => (
-          <button key={k} type="button" className={tab === k ? 'p' : ''} onClick={() => setTab(k)}>
+          <button
+            key={k}
+            type="button"
+            className={tab === k ? 'p' : ''}
+            onClick={() => {
+              setTab(k);
+              setSelectedMarginProd(null);
+            }}
+          >
             {label}
           </button>
         ))}
@@ -542,7 +547,9 @@ export function ProfitLossView({
       <button
         type="button"
         className="rpb"
-        onClick={() => onOpenReport(tab === 'f' || tab === 'k' ? 'all' : tab === 'p' ? 'stock' : tab)}
+        onClick={() =>
+          onOpenReport(tab === 'f' || tab === 'k' ? 'all' : tab === 'p' || tab === 'tm' ? 'stock' : tab)
+        }
       >
         📄 Hisobotlar (PDF / Excel)
       </button>
@@ -1334,6 +1341,653 @@ export function ProfitLossView({
             <button type="button" className="rpb" onClick={() => setShowKirim(true)}>
               Kirimlar tarixi ›
             </button>
+          </>
+        );
+      })()}
+
+      {/* TOVAR MARJASI (Yordamchi bo‘limidagi barcha hisobotlardan jamlangan) */}
+      {tab === 'tm' && (() => {
+        const yReports = getYordamchiReports(records);
+        const tplDoc = records.find((r) => r.id === 'rasxod-shablon');
+        const rawTpls = (Array.isArray(tplDoc?.ops) ? tplDoc!.ops : []) as Array<{
+          work?: unknown;
+          label?: unknown;
+          amount?: unknown;
+        }>;
+        const findTplExpenses = (workName: string): YordamchiExpense[] => {
+          const clean = workName.trim().toLowerCase();
+          if (!clean) return [];
+          return rawTpls
+            .filter((t) => {
+              const tw = String(t.work || '').trim().toLowerCase();
+              return tw && (tw === clean || clean.includes(tw) || tw.includes(clean));
+            })
+            .map((t, idx) => ({
+              id: `tpl-${idx}`,
+              label: String(t.label || ''),
+              amount: Number(t.amount ?? 0),
+            }));
+        };
+
+        interface MarginEntry {
+          reportId: string;
+          date: string;
+          workerName: string;
+          material: string;
+          qty: number;
+          kg: number;
+          matPrice: number;
+          expTotal: number;
+          bitishNarx: number;
+          sellPrice: number;
+          unitProfit: number;
+          margin: number;
+          fromTemplate: boolean;
+        }
+
+        interface MarginGroup {
+          key: string;
+          name: string;
+          entries: MarginEntry[];
+          totalQty: number;
+          totalKg: number;
+          avgCost: number;
+          latestCost: number;
+          latestSell: number;
+          latestProfit: number;
+          latestMargin: number;
+          lastDate: string;
+        }
+
+        const groupsMap = new Map<string, MarginGroup>();
+
+        yReports.forEach((rep) => {
+          rep.items.forEach((it) => {
+            const rawName = String(it.work || '').trim();
+            if (!rawName) return;
+            const key = rawName.toLowerCase();
+            const matPrice = Number(rep.matPrices?.[it.id] ?? 0);
+            const hasExplicitExp = Boolean(
+              rep.itemExpenses && Object.prototype.hasOwnProperty.call(rep.itemExpenses, it.id),
+            );
+            const exps: YordamchiExpense[] = hasExplicitExp
+              ? Array.isArray(rep.itemExpenses?.[it.id])
+                ? rep.itemExpenses![it.id]
+                : []
+              : findTplExpenses(rawName);
+            const expTotal = r2(exps.reduce((s, e) => s + Number(e.amount || 0), 0));
+            const matPerUnit = it.qty > 0 ? (Number(it.kg || 0) * matPrice) / Number(it.qty) : 0;
+            const bitishNarx =
+              it.qty > 0 ? Math.round(matPerUnit + expTotal) : Math.round(expTotal);
+            const matchedStock = prods.find(
+              (p) =>
+                p.n.toLowerCase() === key ||
+                p.n.toLowerCase().includes(key) ||
+                key.includes(p.n.toLowerCase()),
+            );
+            const savedSell = Number(rep.sellPrices?.[it.id] ?? 0);
+            const sellPrice = savedSell > 0 ? savedSell : Number(matchedStock?.s || 0);
+            const unitProfit = sellPrice > 0 ? Math.round(sellPrice - bitishNarx) : 0;
+            const margin = sellPrice > 0 ? Math.round((unitProfit / sellPrice) * 100) : 0;
+
+            const entry: MarginEntry = {
+              reportId: rep.id,
+              date: rep.d,
+              workerName: rep.workerName,
+              material: it.material,
+              qty: Number(it.qty || 0),
+              kg: Number(it.kg || 0),
+              matPrice,
+              expTotal,
+              bitishNarx,
+              sellPrice,
+              unitProfit,
+              margin,
+              fromTemplate: !hasExplicitExp && exps.length > 0,
+            };
+
+            const existing = groupsMap.get(key) || {
+              key,
+              name: rawName,
+              entries: [],
+              totalQty: 0,
+              totalKg: 0,
+              avgCost: 0,
+              latestCost: 0,
+              latestSell: 0,
+              latestProfit: 0,
+              latestMargin: 0,
+              lastDate: rep.d,
+            };
+            existing.entries.push(entry);
+            existing.totalQty = r2(existing.totalQty + entry.qty);
+            existing.totalKg = r2(existing.totalKg + entry.kg);
+            groupsMap.set(key, existing);
+          });
+        });
+
+        const groups = [...groupsMap.values()].map((g) => {
+          g.entries.sort((a, b) => isoFromOp(b.date).localeCompare(isoFromOp(a.date)));
+          const latest = g.entries[0];
+          const costEntries = g.entries.filter((e) => e.bitishNarx > 0);
+          g.avgCost = costEntries.length
+            ? Math.round(
+                costEntries.reduce((s, e) => s + e.bitishNarx, 0) / costEntries.length,
+              )
+            : 0;
+          g.latestCost = latest?.bitishNarx || 0;
+          g.latestSell = latest?.sellPrice || 0;
+          g.latestProfit = latest?.unitProfit || 0;
+          g.latestMargin = latest?.margin || 0;
+          g.lastDate = latest?.date || '';
+          return g;
+        });
+        groups.sort((a, b) => isoFromOp(b.lastDate).localeCompare(isoFromOp(a.lastDate)));
+
+        if (selectedMarginProd) {
+          const g = groups.find((x) => x.key === selectedMarginProd);
+          if (!g) {
+            return (
+              <div className="card2">
+                <button type="button" className="link" onClick={() => setSelectedMarginProd(null)}>
+                  ← Barcha tovarlar
+                </button>
+                <div className="empty">Tovar topilmadi</div>
+              </div>
+            );
+          }
+          return (
+            <div>
+              <div className="top" style={{ marginTop: 4 }}>
+                <button type="button" onClick={() => setSelectedMarginProd(null)}>
+                  ← Orqaga
+                </button>
+                <h1 style={{ fontSize: 18 }}>{g.name}</h1>
+                <span className="w-[38px]" />
+              </div>
+
+              <div className="kpis">
+                <div>
+                  <small>O‘rtacha tan narx</small>
+                  <b className="v">{fmt(g.avgCost)}</b>
+                </div>
+                <div>
+                  <small>Oxirgi tan narx</small>
+                  <b>{fmt(g.latestCost)}</b>
+                </div>
+                <div>
+                  <small>Sotish narxi</small>
+                  <b className="g">{g.latestSell > 0 ? fmt(g.latestSell) : '—'}</b>
+                </div>
+                <div>
+                  <small>Marja / Foyda</small>
+                  <b className={g.latestProfit >= 0 ? 'g' : 'd'}>
+                    {g.latestSell > 0 ? `${fmt(g.latestProfit)} (${g.latestMargin}%)` : '—'}
+                  </b>
+                </div>
+              </div>
+
+              <div className="sec">
+                Tarix ({g.entries.length} ta hisobot · jami {nf(g.totalQty)} dona)
+              </div>
+              <div className="space-y-2">
+                {g.entries.map((e, idx) => (
+                  <div
+                    key={`${e.reportId}-${idx}`}
+                    className="card2"
+                    style={{
+                      marginBottom: 0,
+                      border: `1.5px solid ${e.sellPrice > 0 ? (e.unitProfit >= 0 ? 'rgba(16,185,129,0.4)' : 'rgba(244,63,94,0.4)') : 'var(--line)'}`,
+                    }}
+                  >
+                    <div className="flex items-start justify-between gap-2 mb-1">
+                      <div className="min-w-0">
+                        <b className="block text-[13.5px] truncate">
+                          {e.workerName} · {e.material}
+                        </b>
+                        <small>{dmy(e.date)}</small>
+                      </div>
+                      <b className="v shrink-0 text-[13px]">
+                        {nf(e.qty)} dona · {e.kg} kg
+                      </b>
+                    </div>
+                    <div className="kv" style={{ padding: '2px 0' }}>
+                      <small>Material narxi (1 kg)</small>
+                      <small className="font-bold text-[var(--ink)]">{fmt(e.matPrice)}</small>
+                    </div>
+                    <div className="kv" style={{ padding: '2px 0' }}>
+                      <small>
+                        Rasxod (1 dona){e.fromTemplate ? ' · shablondan' : ''}
+                      </small>
+                      <small className="font-bold text-[var(--ink)]">{fmt(e.expTotal)}</small>
+                    </div>
+                    <div className="kv" style={{ padding: '2px 0' }}>
+                      <small>Tan narx (1 dona)</small>
+                      <b className="v">{fmt(e.bitishNarx)}</b>
+                    </div>
+                    <div className="kv" style={{ padding: '2px 0' }}>
+                      <small>Sotish narxi</small>
+                      <b>{e.sellPrice > 0 ? fmt(e.sellPrice) : 'Kiritilmagan'}</b>
+                    </div>
+                    {e.sellPrice > 0 && (
+                      <div
+                        className="kv"
+                        style={{
+                          padding: '4px 0 0',
+                          marginTop: 3,
+                          borderTop: '1px dashed var(--line)',
+                        }}
+                      >
+                        <small className="font-semibold">Foyda · Marja</small>
+                        <b className={e.unitProfit >= 0 ? 'g' : 'd'}>
+                          {fmt(e.unitProfit)} ({e.margin}%)
+                        </b>
+                      </div>
+                    )}
+                  </div>
+                ))}
+              </div>
+            </div>
+          );
+        }
+
+        // Flatten all calculated bitish narxi entries for rich analytics
+        const allBitishRaw = groups
+          .flatMap((g) => g.entries.map((e) => ({ ...e, prodName: g.name, prodKey: g.key })))
+          .filter((e) => e.bitishNarx > 0)
+          .sort((a, b) => isoFromOp(b.date).localeCompare(isoFromOp(a.date)));
+        const allBitishEntries =
+          bitishProdFilter === 'all'
+            ? allBitishRaw
+            : allBitishRaw.filter((e) => e.prodKey === bitishProdFilter);
+        const totalBitishQty = r2(allBitishEntries.reduce((s, e) => s + Number(e.qty || 0), 0));
+        const avgAllBitish = allBitishEntries.length
+          ? Math.round(allBitishEntries.reduce((s, e) => s + e.bitishNarx, 0) / allBitishEntries.length)
+          : 0;
+        const minAllBitish = allBitishEntries.length
+          ? Math.min(...allBitishEntries.map((e) => e.bitishNarx))
+          : 0;
+        const maxAllBitish = allBitishEntries.length
+          ? Math.max(...allBitishEntries.map((e) => e.bitishNarx))
+          : 0;
+        const latestBitishEntry = allBitishEntries[0] || null;
+        const prevBitishEntry = allBitishEntries[1] || null;
+        const latestDelta =
+          latestBitishEntry && avgAllBitish > 0
+            ? Math.round(latestBitishEntry.bitishNarx - avgAllBitish)
+            : 0;
+        const latestPct =
+          latestBitishEntry && avgAllBitish > 0
+            ? Math.round((latestDelta / avgAllBitish) * 100)
+            : 0;
+        const stepDiff =
+          latestBitishEntry && prevBitishEntry
+            ? Math.round(latestBitishEntry.bitishNarx - prevBitishEntry.bitishNarx)
+            : 0;
+        const dailyMap = new Map<string, typeof allBitishEntries>();
+        allBitishEntries.forEach((e) => {
+          const dayKey = dmy(e.date).split(',')[0] || e.date;
+          const arr = dailyMap.get(dayKey) || [];
+          arr.push(e);
+          dailyMap.set(dayKey, arr);
+        });
+        const dailyEntries = [...dailyMap.entries()];
+        const chartBars = (
+          bitishView === 'prod'
+            ? groups.map((g) => ({
+                id: g.key,
+                label: g.name,
+                sub: `${nf(g.totalQty)} dona`,
+                val: g.avgCost > 0 ? g.avgCost : g.latestCost,
+                prodKey: g.key,
+              }))
+            : allBitishEntries.slice(0, 8).map((e, i) => ({
+                id: `${e.reportId}-${i}`,
+                label: `${e.prodName}`,
+                sub: dmy(e.date).split(',')[0],
+                val: e.bitishNarx,
+                prodKey: e.prodKey,
+              }))
+        ).filter((b) => b.val > 0);
+        const barMax = chartBars.length ? Math.max(...chartBars.map((b) => b.val)) : 1;
+
+        return (
+          <>
+            {/* Prominent, polished Bitish narxi analytics card */}
+            <div
+              className="card2 mb-3"
+              style={{ border: '1.5px solid var(--main)', padding: '14px' }}
+            >
+              <div className="flex items-center justify-between gap-2 mb-3">
+                <div>
+                  <b className="block text-[16px] v">📊 Bitish narxi tahlili</b>
+                  <small className="text-[11.5px]">Yordamchi hisobotlaridan aniq tannarx statistikasi</small>
+                </div>
+                <span
+                  className="text-[11px] font-bold px-2.5 py-1 rounded-full shrink-0"
+                  style={{ background: 'rgba(106,53,232,0.12)', color: 'var(--main)' }}
+                >
+                  {allBitishEntries.length} ta yozuv
+                </span>
+              </div>
+
+              {/* Big headline average KPI box */}
+              <div
+                className="rounded-2xl p-3.5 mb-2.5 text-center"
+                style={{
+                  background: 'linear-gradient(135deg, rgba(106,53,232,0.14), rgba(47,111,224,0.1))',
+                  border: '1.5px solid var(--main)',
+                }}
+              >
+                <small className="block text-[11px] font-semibold uppercase tracking-wide text-[var(--mute)]">
+                  O‘rtacha bitish narxi
+                </small>
+                <b
+                  className="block v font-extrabold leading-tight my-1"
+                  style={{ fontSize: 28, fontVariantNumeric: 'tabular-nums' }}
+                >
+                  {avgAllBitish > 0 ? fmt(avgAllBitish) : '—'}
+                </b>
+                <small className="text-[11.5px] font-medium">
+                  Jami: <b>{nf(totalBitishQty)}</b> dona
+                  {prevBitishEntry && (
+                    <>
+                      {' '}· Oxirgi o‘zgarish:{' '}
+                      <b className={stepDiff > 0 ? 'd' : stepDiff < 0 ? 'g' : 'v'}>
+                        {stepDiff > 0 ? `+${nf(stepDiff)} ↑` : stepDiff < 0 ? `${nf(stepDiff)} ↓` : '0 ='}
+                      </b>
+                    </>
+                  )}
+                </small>
+              </div>
+
+              {/* Big 3-stat strip: Min / Max / Oxirgi farq */}
+              <div className="grid grid-cols-3 gap-2 mb-3">
+                <div
+                  className="rounded-xl p-2.5 text-center"
+                  style={{ background: 'rgba(16,185,129,0.08)', border: '1px solid rgba(16,185,129,0.35)' }}
+                >
+                  <small className="block text-[10.5px] font-semibold text-[var(--mute)]">Eng arzon</small>
+                  <b className="g block text-[15px] mt-0.5">{minAllBitish > 0 ? nf(minAllBitish) : '—'}</b>
+                </div>
+                <div
+                  className="rounded-xl p-2.5 text-center"
+                  style={{ background: 'rgba(244,63,94,0.08)', border: '1px solid rgba(244,63,94,0.35)' }}
+                >
+                  <small className="block text-[10.5px] font-semibold text-[var(--mute)]">Eng qimmat</small>
+                  <b className="d block text-[15px] mt-0.5">{maxAllBitish > 0 ? nf(maxAllBitish) : '—'}</b>
+                </div>
+                <div
+                  className="rounded-xl p-2.5 text-center"
+                  style={{ background: 'var(--bg)', border: '1px solid var(--line)' }}
+                >
+                  <small className="block text-[10.5px] font-semibold text-[var(--mute)]">Oxirgi farq</small>
+                  <b
+                    className={`block text-[15px] mt-0.5 ${
+                      latestDelta > 0 ? 'd' : latestDelta < 0 ? 'g' : 'v'
+                    }`}
+                  >
+                    {latestBitishEntry && avgAllBitish > 0
+                      ? `${latestPct > 0 ? '+' : ''}${latestPct}%`
+                      : '—'}
+                  </b>
+                </div>
+              </div>
+
+              {/* Product filter chips */}
+              {groups.length > 1 && (
+                <div className="chips" style={{ marginBottom: 10 }}>
+                  <button
+                    type="button"
+                    className={bitishProdFilter === 'all' ? 'p' : ''}
+                    onClick={() => setBitishProdFilter('all')}
+                  >
+                    Barchasi
+                  </button>
+                  {groups.map((g) => (
+                    <button
+                      key={g.key}
+                      type="button"
+                      className={bitishProdFilter === g.key ? 'p' : ''}
+                      onClick={() => setBitishProdFilter(g.key)}
+                    >
+                      {g.name}
+                    </button>
+                  ))}
+                </div>
+              )}
+
+              <div className="tabs" style={{ marginBottom: 10 }}>
+                <button
+                  type="button"
+                  className={bitishView === 'daily' ? 'p' : ''}
+                  onClick={() => setBitishView('daily')}
+                >
+                  Kunlik tahlil
+                </button>
+                <button
+                  type="button"
+                  className={bitishView === 'prod' ? 'p' : ''}
+                  onClick={() => setBitishView('prod')}
+                >
+                  Tovarlar bo‘yicha
+                </button>
+              </div>
+
+              {/* Visual proportional comparison chart */}
+              {chartBars.length > 0 && (
+                <div
+                  className="rounded-xl p-3 mb-3 space-y-2"
+                  style={{ background: 'var(--bg)', border: '1px solid var(--line)' }}
+                >
+                  <div className="flex items-center justify-between text-[11px] font-semibold">
+                    <span className="text-[var(--mute)]">TAQQOSLASH GRAFIGI</span>
+                    <span className="v">O‘rtacha: {nf(avgAllBitish)}</span>
+                  </div>
+                  {chartBars.map((b) => {
+                    const pct = Math.max(8, Math.round((b.val / barMax) * 100));
+                    const aboveAvg = avgAllBitish > 0 && b.val > avgAllBitish;
+                    const barColor = aboveAvg ? '#f43f5e' : '#10b981';
+                    return (
+                      <button
+                        key={b.id}
+                        type="button"
+                        className="bare w-full text-left"
+                        onClick={() => setSelectedMarginProd(b.prodKey)}
+                      >
+                        <div className="flex items-baseline justify-between gap-2 text-[12px] mb-0.5">
+                          <span className="truncate font-semibold">
+                            {b.label}{' '}
+                            <small className="text-[10.5px] font-normal text-[var(--mute)]">
+                              · {b.sub}
+                            </small>
+                          </span>
+                          <b className={aboveAvg ? 'd shrink-0 text-[12.5px]' : 'g shrink-0 text-[12.5px]'}>
+                            {fmt(b.val)}
+                          </b>
+                        </div>
+                        <div
+                          className="w-full h-2.5 rounded-full overflow-hidden"
+                          style={{ background: 'var(--card)', border: '1px solid var(--line)' }}
+                        >
+                          <div
+                            className="h-full rounded-full"
+                            style={{ width: `${pct}%`, background: barColor }}
+                          />
+                        </div>
+                      </button>
+                    );
+                  })}
+                </div>
+              )}
+
+              {allBitishEntries.length === 0 ? (
+                <small className="block py-3 text-center">
+                  Hali bitish narxi hisoblangan yozuv yo‘q. Yordamchi bo‘limida material narxini kiriting.
+                </small>
+              ) : bitishView === 'daily' ? (
+                <div className="space-y-2 max-h-[340px] overflow-y-auto pr-0.5">
+                  {dailyEntries.map(([day, list]) => (
+                    <div
+                      key={day}
+                      className="rounded-xl overflow-hidden"
+                      style={{ background: 'var(--bg)', border: '1px solid var(--line)' }}
+                    >
+                      <div
+                        className="flex justify-between px-3 py-1.5 text-[11.5px] font-bold"
+                        style={{ background: 'rgba(106,53,232,0.08)', borderBottom: '1px solid var(--line)' }}
+                      >
+                        <span>📅 {day}</span>
+                        <span className="v">{list.length} ta yozuv</span>
+                      </div>
+                      {list.map((e, idx) => {
+                        const matPart = e.qty > 0 ? Math.round((e.kg * e.matPrice) / e.qty) : 0;
+                        const delta = avgAllBitish > 0 ? Math.round(e.bitishNarx - avgAllBitish) : 0;
+                        return (
+                          <button
+                            key={`${e.reportId}-${idx}`}
+                            type="button"
+                            className="bare w-full text-left flex items-center justify-between gap-2 px-3 py-2"
+                            style={{
+                              borderBottom: idx < list.length - 1 ? '1px solid var(--line)' : 'none',
+                            }}
+                            onClick={() => setSelectedMarginProd(e.prodKey)}
+                          >
+                            <div className="min-w-0">
+                              <b className="block text-[13px] truncate">{e.prodName}</b>
+                              <small className="block text-[10.5px] text-[var(--mute)]">
+                                {e.qty} dona · Material {nf(matPart)} + Rasxod {nf(e.expTotal)}
+                              </small>
+                            </div>
+                            <div className="text-right shrink-0">
+                              <b className="block text-[14px] v">{fmt(e.bitishNarx)}</b>
+                              <small
+                                className={delta > 0 ? 'd font-semibold' : 'g font-semibold'}
+                                style={{ fontSize: 10.5 }}
+                              >
+                                {delta > 0 ? `↑ +${nf(delta)}` : delta < 0 ? `↓ ${nf(delta)}` : '= o‘rtacha'}
+                              </small>
+                            </div>
+                          </button>
+                        );
+                      })}
+                    </div>
+                  ))}
+                </div>
+              ) : (
+                <div
+                  className="rounded-xl overflow-hidden"
+                  style={{ background: 'var(--bg)', border: '1px solid var(--line)' }}
+                >
+                  {groups.map((g, idx) => {
+                    const costs = g.entries.map((e) => e.bitishNarx).filter((x) => x > 0);
+                    const mn = costs.length ? Math.min(...costs) : 0;
+                    const mx = costs.length ? Math.max(...costs) : 0;
+                    return (
+                      <button
+                        key={g.key}
+                        type="button"
+                        className="bare w-full text-left flex items-center justify-between gap-2 px-3 py-2.5"
+                        style={{
+                          borderBottom: idx < groups.length - 1 ? '1px solid var(--line)' : 'none',
+                        }}
+                        onClick={() => setSelectedMarginProd(g.key)}
+                      >
+                        <div className="min-w-0">
+                          <b className="block text-[13.5px] truncate">{g.name}</b>
+                          <small className="block text-[11px] text-[var(--mute)]">
+                            {g.entries.length} ta · min {nf(mn)} · max {nf(mx)}
+                          </small>
+                        </div>
+                        <div className="text-right shrink-0">
+                          <b className="block text-[14px] v">
+                            {g.avgCost > 0 ? fmt(g.avgCost) : '—'}
+                          </b>
+                          <small className="text-[10.5px]">Oxirgi: {nf(g.latestCost)}</small>
+                        </div>
+                      </button>
+                    );
+                  })}
+                </div>
+              )}
+            </div>
+
+            <div className="sec">Tovar marjasi ({groups.length} xil tovar)</div>
+            {groups.length === 0 ? (
+              <div className="empty">
+                Yordamchi bo‘limida hali hisobotlar kiritilmagan. Hisobot kiritilganda har bir tovar
+                uchun tan narx va marja avtomatik shu yerda jamlanadi.
+              </div>
+            ) : (
+              <div className="space-y-2">
+                {groups.map((g) => (
+                  <button
+                    key={g.key}
+                    type="button"
+                    className="card2 bare w-full text-left"
+                    style={{
+                      marginBottom: 0,
+                      padding: '12px 13px',
+                      border: `1.5px solid ${g.latestSell > 0 ? (g.latestProfit >= 0 ? 'rgba(16,185,129,0.5)' : 'rgba(244,63,94,0.5)') : 'var(--line)'}`,
+                      cursor: 'pointer',
+                    }}
+                    onClick={() => setSelectedMarginProd(g.key)}
+                  >
+                    <div className="flex items-start justify-between gap-2 mb-1.5">
+                      <div className="min-w-0">
+                        <b className="block text-[15px] truncate">{g.name}</b>
+                        <small>
+                          {g.entries.length} ta hisobot · {nf(g.totalQty)} dona · oxirgisi{' '}
+                          {dmy(g.lastDate)}
+                        </small>
+                      </div>
+                      <span
+                        className={`text-[12px] font-bold px-2.5 py-0.5 rounded-full shrink-0 ${
+                          g.latestSell > 0
+                            ? g.latestProfit >= 0
+                              ? 'bg-emerald-500/15 text-[var(--pay)]'
+                              : 'bg-rose-500/15 text-[var(--debt)]'
+                            : 'bg-[var(--bg)] text-[var(--mute)]'
+                        }`}
+                      >
+                        {g.latestSell > 0 ? `${g.latestMargin}%` : 'Narx yo‘q'}
+                      </span>
+                    </div>
+                    <div className="grid grid-cols-3 gap-1.5 text-[12px]">
+                      <div
+                        className="rounded-lg p-1.5"
+                        style={{ background: 'var(--bg)', border: '1px solid var(--line)' }}
+                      >
+                        <small className="block" style={{ fontSize: 10 }}>
+                          Tan narx (oxirgi)
+                        </small>
+                        <b className="v">{nf(g.latestCost)}</b>
+                      </div>
+                      <div
+                        className="rounded-lg p-1.5"
+                        style={{ background: 'var(--bg)', border: '1px solid var(--line)' }}
+                      >
+                        <small className="block" style={{ fontSize: 10 }}>
+                          Sotish narxi
+                        </small>
+                        <b>{g.latestSell > 0 ? nf(g.latestSell) : '—'}</b>
+                      </div>
+                      <div
+                        className="rounded-lg p-1.5"
+                        style={{ background: 'var(--bg)', border: '1px solid var(--line)' }}
+                      >
+                        <small className="block" style={{ fontSize: 10 }}>
+                          1 dona foyda
+                        </small>
+                        <b className={g.latestProfit >= 0 ? 'g' : 'd'}>
+                          {g.latestSell > 0 ? nf(g.latestProfit) : '—'}
+                        </b>
+                      </div>
+                    </div>
+                  </button>
+                ))}
+              </div>
+            )}
           </>
         );
       })()}

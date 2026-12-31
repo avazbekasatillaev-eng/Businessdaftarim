@@ -90,42 +90,49 @@ export function BazaView({
         </span>
       </div>
 
-      <div className="tabs">
-        {(
-          [
-            ['m', 'Mijozlar'],
-            ['t', 'Ta’minotchilar'],
-            ['me', 'Shaxsiy'],
-            ['x', 'Xodimlar'],
-          ] as Array<[BazaTab, string]>
-        ).map(([k, label]) => (
-          <button
-            key={k}
-            type="button"
-            className={tab === k ? 'p' : ''}
-            onClick={() => onTabChange(k)}
-            style={{ position: 'relative' }}
-          >
-            {label}
-            {k === 'x' && pendingYordamchiCount > 0 && (
-              <span
-                className="inline-flex items-center justify-center rounded-full bg-[#f43f5e] text-white font-bold"
-                style={{
-                  position: 'absolute',
-                  top: -5,
-                  right: -4,
-                  minWidth: 18,
-                  height: 18,
-                  fontSize: 10,
-                  padding: '0 4px',
-                  boxShadow: '0 2px 6px rgba(244,63,94,0.45)',
-                }}
-              >
-                {pendingYordamchiCount}
-              </span>
-            )}
-          </button>
-        ))}
+      <div className="sum4">
+        {(() => {
+          const mjTot = r2(getPeopleByKind(records, 'm').reduce((s, p) => s + Math.max(0, bal(p, 'UZS')), 0));
+          const tmTot = r2(getPeopleByKind(records, 't').reduce((s, p) => s + Math.max(0, bal(p, 'UZS')), 0));
+          const meDoc = records.find((r) => r.id === 'shaxsiy' || r.k === 'me');
+          const meTot = meDoc ? bal(meDoc, 'UZS') : 0;
+          const xdTot = r2(getPeopleByKind(records, 'x').reduce((s, p) => s + Math.max(0, bal(p, 'UZS')), 0));
+          const items: Array<[BazaTab, string, string, string]> = [
+            ['m', 'Mijozlar', fmt(mjTot), 'g'],
+            ['t', 'Ta’minotchilar', fmt(tmTot), 'd'],
+            ['me', 'Shaxsiy', fmt(meTot), meTot >= 0 ? 'g' : 'd'],
+            ['x', 'Xodimlar', fmt(xdTot), 'd'],
+          ];
+          return items.map(([k, label, valText, colorCls]) => (
+            <button
+              key={k}
+              type="button"
+              className={`tile ${tab === k ? 'on' : ''}`}
+              onClick={() => onTabChange(k)}
+              style={{ position: 'relative' }}
+            >
+              {label}
+              <b className={colorCls}>{valText}</b>
+              {k === 'x' && pendingYordamchiCount > 0 && (
+                <span
+                  className="inline-flex items-center justify-center rounded-full bg-[#f43f5e] text-white font-bold"
+                  style={{
+                    position: 'absolute',
+                    top: 6,
+                    right: 6,
+                    minWidth: 19,
+                    height: 19,
+                    fontSize: 10.5,
+                    padding: '0 5px',
+                    boxShadow: '0 2px 6px rgba(244,63,94,0.45)',
+                  }}
+                >
+                  {pendingYordamchiCount}
+                </span>
+              )}
+            </button>
+          ));
+        })()}
       </div>
 
       {activeKind === 'x' && pendingYordamchiCount > 0 && onOpenYordamchi && (

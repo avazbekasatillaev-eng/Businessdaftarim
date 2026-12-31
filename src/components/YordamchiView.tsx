@@ -282,11 +282,11 @@ export function YordamchiView({
     amount: number,
   ) => {
     if (!canExp) return;
-    const cleanLabel = label.trim();
-    if (!cleanLabel || amount <= 0) {
-      onNotify('Rasxod nomi va summasini kiriting');
+    if (amount <= 0) {
+      onNotify('Rasxod summasini kiriting');
       return;
     }
+    const cleanLabel = label.trim() || 'Rasxod';
     const newExp: YordamchiExpense = { id: uid(), label: cleanLabel, amount: r2(amount) };
     await updateReportOp(
       report.id,
@@ -367,14 +367,21 @@ export function YordamchiView({
       : autoTemplates;
     const isFromTemplate = !hasExplicitExp && autoTemplates.length > 0;
 
-    // Formula: (material kg * material price) / qty + per-unit rasxod!
-    const expTotal = r2(expenses.reduce((s, e) => s + Number(e.amount || 0), 0)); // per 1 dona
-    const matTotal = r2(it.kg * matPrice);
-    const matPerUnit = it.qty > 0 ? matTotal / it.qty : 0;
-    const bitishNarx = it.qty > 0 ? Math.round(matPerUnit + expTotal) : Math.round(expTotal);
-    const expTotalAll = r2(expTotal * it.qty);
+    // Formula: ((kg × material_price) ÷ qty) + rasxod_per_unit = bitish_narx
+    // Example: ((65 × 40000) ÷ 500) + 6000 = 5200 + 6000 = 11200
+    const kgNum = Number(it.kg) || 0;
+    const qtyNum = Number(it.qty) || 0;
+    const savedExpTotal = r2(expenses.reduce((s, e) => s + Number(e.amount || 0), 0)); // per 1 dona
+    const draftExpVal = dec(expAmtDrafts[inputKey] || '');
+    const expTotal = savedExpTotal;
+    const matTotal = r2(kgNum * matPrice);
+    const matPerUnit = qtyNum > 0 ? matTotal / qtyNum : 0;
+    const bitishNarx = qtyNum > 0 ? Math.round(matPerUnit + expTotal) : Math.round(expTotal);
+    const previewBitishWithDraft =
+      draftExpVal > 0 ? Math.round(matPerUnit + expTotal + draftExpVal) : bitishNarx;
+    const expTotalAll = r2(expTotal * qtyNum);
     const totalCost = r2(matTotal + expTotalAll);
-    const revTotal = r2(it.qty * sellPrice);
+    const revTotal = r2(qtyNum * sellPrice);
     const unitProfit = sellPrice > 0 ? Math.round(sellPrice - bitishNarx) : 0;
     const totalProfit = sellPrice > 0 ? r2(revTotal - totalCost) : 0;
     const margin = sellPrice > 0 ? Math.round((unitProfit / sellPrice) * 100) : 0;
@@ -392,6 +399,8 @@ export function YordamchiView({
       matPerUnit,
       totalCost,
       bitishNarx,
+      draftExpVal,
+      previewBitishWithDraft,
       revTotal,
       unitProfit,
       totalProfit,
@@ -410,7 +419,7 @@ export function YordamchiView({
             const m = calcItemMetrics(r, it);
             return {
               mat: r2(acc.mat + m.matTotal),
-              exp: r2(acc.exp + m.expTotal),
+              exp: r2(acc.exp + m.expTotalAll),
               cost: r2(acc.cost + m.totalCost),
               rev: r2(acc.rev + m.revTotal),
               prof: r2(acc.prof + m.totalProfit),
@@ -526,23 +535,33 @@ export function YordamchiView({
                       borderTop: '1px solid var(--line)',
                     }}
                   >
-                    {/* Auto formula readout */}
+                    {/* Auto formula readout — exact step-by-step ((kg × narx) ÷ soni) + rasxod */}
                     {canCost && (
                       <div
-                        className="rounded-xl p-2 text-[12px]"
+                        className="rounded-xl p-2.5 text-[12px] space-y-0.5"
                         style={{ background: 'var(--bg)', border: '1px dashed var(--main)' }}
                       >
-                        <div className="text-[var(--mute)] mb-1">
-                          Avtomatik hisob-kitob:
+                        <div className="text-[var(--mute)] font-semibold mb-1">
+                          Avtomatik bitish narxi formulasi:
                         </div>
-                        <div>
-                          ({it.kg} kg × {nf(m.matPrice)}) ÷ {it.qty} dona
-                          {m.expTotal > 0 ? ` + ${nf(m.expTotal)} rasxod` : ''} ={' '}
-                          <b className="v">{fmt(m.bitishNarx)} / dona</b>
+                        <div className="font-mono text-[11.5px]">
+                          (({it.kg} × {nf(m.matPrice)}) ÷ {it.qty}) + {nf(m.expTotal)} ={' '}
+                          <b className="v">{fmt(m.bitishNarx)}</b>
                         </div>
-                        {m.expTotal > 0 && (
-                          <small className="block mt-0.5 text-[var(--mute)]">
-                            Material 1 dona: {nf(Math.round(m.matPerUnit))} + Rasxod 1 dona: {nf(m.expTotal)}
+                        <small className="block text-[var(--mute)]">
+                          1) Material: {it.kg} kg × {nf(m.matPrice)} = <b>{nf(m.matTotal)}</b>
+                        </small>
+                        <small className="block text-[var(--mute)]">
+                          2) Material ulushi: {nf(m.matTotal)} ÷ {it.qty} ={' '}
+                          <b>{nf(Math.round(m.matPerUnit))}</b>
+                        </small>
+                        <small className="block text-[var(--mute)]">
+                          3) Bitish narxi: {nf(Math.round(m.matPerUnit))} + {nf(m.expTotal)} rasxod ={' '}
+                          <b className="v">{fmt(m.bitishNarx)}</b>
+                        </small>
+                        {m.draftExpVal > 0 && (
+                          <small className="block g font-semibold pt-0.5">
+                            Yangi rasxod (+{nf(m.draftExpVal)}) bilan: {fmt(m.previewBitishWithDraft)} (saqlashni bosing)
                           </small>
                         )}
                       </div>
@@ -624,17 +643,17 @@ export function YordamchiView({
                       >
                         <div className="flex items-center justify-between">
                           <b className="text-[12.5px]">
-                            Rasxodlar (1 dona uchun)
+                            Rasxod
                             {m.isFromTemplate && (
                               <span className="ml-1.5 text-[10px] font-bold px-1.5 py-0.5 rounded-full bg-amber-500/20 text-amber-500">
                                 Bazadan
                               </span>
                             )}
                           </b>
-                          <small className="font-bold">{fmt(m.expTotal)} / dona</small>
+                          <small className="font-bold">{fmt(m.expTotal)}</small>
                         </div>
                         {m.expenses.length === 0 ? (
-                          <small>Hozircha rasxod kiritilmagan. Qo‘shilgan rasxod keyingi shunday ishlar uchun bazada saqlanadi.</small>
+                          <small>Rasxod summasini kiriting — hisob-kitobga avtomatik qo‘shiladi.</small>
                         ) : (
                           m.expenses.map((ex) => (
                             <div
@@ -657,29 +676,29 @@ export function YordamchiView({
                             </div>
                           ))
                         )}
-                        <div className="grid grid-cols-[1fr_100px_auto] gap-1.5 pt-1">
-                          <input
-                            placeholder="Masalan: tikuv, ip, yo‘l"
-                            value={expLabelDrafts[m.inputKey] || ''}
-                            onChange={(e) =>
-                              setExpLabelDrafts((p) => ({ ...p, [m.inputKey]: e.target.value }))
-                            }
-                            style={{ minHeight: 34, marginBottom: 0, fontSize: 12 }}
-                          />
+                        <div className="grid grid-cols-[1.15fr_1fr_auto] gap-1.5 pt-1">
                           <input
                             type="text"
                             inputMode="decimal"
-                            placeholder="1 dona"
+                            placeholder="Rasxod summasi"
                             value={expAmtDrafts[m.inputKey] || ''}
                             onChange={(e) =>
                               setExpAmtDrafts((p) => ({ ...p, [m.inputKey]: e.target.value }))
                             }
-                            style={{ minHeight: 34, marginBottom: 0, fontSize: 12 }}
+                            style={{ minHeight: 36, marginBottom: 0, fontSize: 12.5 }}
+                          />
+                          <input
+                            placeholder="Izoh (ixtiyoriy)"
+                            value={expLabelDrafts[m.inputKey] || ''}
+                            onChange={(e) =>
+                              setExpLabelDrafts((p) => ({ ...p, [m.inputKey]: e.target.value }))
+                            }
+                            style={{ minHeight: 36, marginBottom: 0, fontSize: 12 }}
                           />
                           <button
                             type="button"
                             className="p"
-                            style={{ height: 34, padding: '0 10px', fontSize: 12 }}
+                            style={{ height: 36, padding: '0 10px', fontSize: 12 }}
                             disabled={busy}
                             onClick={() =>
                               void handleAddExpense(
@@ -691,11 +710,11 @@ export function YordamchiView({
                               )
                             }
                           >
-                            + Saqlash
+                            + Qo‘sh
                           </button>
                         </div>
                         <small className="block text-[10.5px] text-[var(--mute)]">
-                          Har bir qo‘shilgan rasxod keyinchalik “{it.work}” ishlari uchun bazadan avtomatik qo‘shiladi.
+                          Qo‘shilgan rasxod keyingi “{it.work}” ishlari uchun bazadan avtomatik olinadi.
                         </small>
                       </div>
                     )}

@@ -18,6 +18,7 @@ import {
 import { registerWorkerAccess, removeWorkerAccess, saveRecord } from '../lib/firestore';
 import { makeId } from '../lib/format';
 import type { DaftarRecord } from '../lib/types';
+import { PWAInstallButton } from './PWAInstallButton';
 import { WorkspaceHubView } from './WorkspaceHubView';
 
 interface ToolsViewProps {
@@ -153,7 +154,7 @@ export function ToolsView({
     async function saveList(nextOps: typeof items) {
       setBusy(true);
       try {
-        await saveRecord(workspaceId, tool, {
+        await onSaveRecord(tool, {
           k: 'l',
           ops: nextOps as unknown as Record<string, unknown>[],
           at: Date.now(),
@@ -357,7 +358,7 @@ export function ToolsView({
                   const id = makeId('x');
                   const code = generateWorkerCode(records);
                   const wName = newWorker.trim();
-                  await saveRecord(workspaceId, id, {
+                  await onSaveRecord(id, {
                     k: 'x',
                     n: wName,
                     ph: '',
@@ -390,7 +391,7 @@ export function ToolsView({
                 onClick={async () => {
                   const oldCode = String(w.code || '');
                   const nextCode = generateWorkerCode(records);
-                  await saveRecord(workspaceId, w.id, {
+                  await onSaveRecord(w.id, {
                     ...w,
                     code: nextCode,
                     at: Date.now(),
@@ -451,6 +452,35 @@ export function ToolsView({
           <small className="block">
             Eslatma: <b>daftarimbusiness.com</b> kabi shaxsiy domenni ulash uchun domen sotib olib, DNS sozlamalari orqali nashr etilgan ilovaga bog‘lash talab qilinadi.
           </small>
+        </div>
+
+        <div className="card2 space-y-2">
+          <b className="block text-[14px]">📲 Ilova va yangilanish</b>
+          <small className="block">
+            Agar telefoningizda eski versiya ochilayotgan bo‘lsa, quyidagi tugmani bosing — kesh tozalanib eng yangi versiya yuklanadi.
+          </small>
+          <PWAInstallButton />
+          <button
+            type="button"
+            className="w-full"
+            onClick={async () => {
+              try {
+                if ('serviceWorker' in navigator) {
+                  const regs = await navigator.serviceWorker.getRegistrations();
+                  await Promise.all(regs.map((r) => r.unregister()));
+                }
+                if ('caches' in window) {
+                  const keys = await caches.keys();
+                  await Promise.all(keys.map((k) => caches.delete(k)));
+                }
+              } catch {
+                // ignore
+              }
+              window.location.reload();
+            }}
+          >
+            🔄 Ilovani yangilash (keshni tozalash)
+          </button>
         </div>
 
         <button type="button" className="w-full d mt-2" onClick={onSignOut}>

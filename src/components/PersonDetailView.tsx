@@ -33,6 +33,7 @@ import type { DaftarRecord } from '../lib/types';
 interface PersonDetailViewProps {
   workspaceId: string;
   person: DaftarRecord;
+  onSaveRecord?: (id: string, payload: Record<string, unknown>) => Promise<void>;
   onBack: () => void;
   onOpenInvoice: (inv: InvoiceData) => void;
   onStartSaleForCustomer?: (custId: string) => void;
@@ -42,6 +43,7 @@ interface PersonDetailViewProps {
 export function PersonDetailView({
   workspaceId,
   person,
+  onSaveRecord,
   onBack,
   onOpenInvoice,
   onStartSaleForCustomer,
@@ -156,11 +158,20 @@ export function PersonDetailView({
       .reverse();
   }, [ops, cur, isPersonal, isCustomer, flt, from, to, plusMeta, minusMeta]);
 
+  async function persistPerson(nextPayload: Partial<DaftarRecord> & { k: string; ops: Record<string, unknown>[] }) {
+    if (onSaveRecord) {
+      await onSaveRecord(person.id, nextPayload as unknown as Record<string, unknown>);
+    } else {
+      await saveRecord(workspaceId, person.id, nextPayload);
+    }
+  }
+
   async function persistOps(nextOps: RawOp[], msg?: string) {
     setBusy(true);
     try {
-      await saveRecord(workspaceId, person.id, {
+      await persistPerson({
         ...person,
+        k: person.k || 'm',
         ops: nextOps as unknown as Record<string, unknown>[],
         at: Date.now(),
       });
@@ -235,7 +246,13 @@ export function PersonDetailView({
     if (!file) return;
     try {
       const dataUrl = await compressImageToDataUrl(file, 260, 0.78, 180000);
-      await saveRecord(workspaceId, person.id, { ...person, img: dataUrl, at: Date.now() });
+      await persistPerson({
+        ...person,
+        k: person.k || 'm',
+        ops: (person.ops || []) as Record<string, unknown>[],
+        img: dataUrl,
+        at: Date.now(),
+      });
       onNotify('Rasm saqlandi.');
     } catch (err) {
       onNotify(err instanceof Error ? err.message : 'Rasm yuklanmadi.');
@@ -249,8 +266,10 @@ export function PersonDetailView({
     }
     setBusy(true);
     try {
-      await saveRecord(workspaceId, person.id, {
+      await persistPerson({
         ...person,
+        k: person.k || 'm',
+        ops: (person.ops || []) as Record<string, unknown>[],
         n: edN.trim(),
         ph: edPh.trim(),
         tg: nick(edTg),
@@ -1042,6 +1061,21 @@ export function PersonDetailView({
                       </small>
                     )}
                   </span>
+                </button>
+                <button
+                  type="button"
+                  style={{ flex: 'none', padding: '0 9px', minHeight: 38, fontSize: 13 }}
+                  aria-label="Tahrirlash"
+                  onClick={() => {
+                    setEAmt(String(Math.abs(rawVal)));
+                    setEMethod(o.m || 'Naqd');
+                    setEComment(o.c || '');
+                    setEDate(isoFromOp(o.d));
+                    setOpi(i);
+                    setOpEdit(true);
+                  }}
+                >
+                  ✏️
                 </button>
                 <button
                   type="button"

@@ -4,7 +4,7 @@ export type Cur = 'UZS' | 'USD';
 export type PageKey = 'a' | 'b' | 'k' | 'v' | 'p' | 'ord' | 's' | 'y' | 'my';
 export type BazaTab = 'm' | 't' | 'me' | 'x';
 export type ProdTab = 'stock' | 'have' | 'orders' | 'hist' | 'aks';
-export type StatTab = 'f' | 'k' | 'm' | 't' | 'me' | 'x' | 'p';
+export type StatTab = 'f' | 'k' | 'm' | 't' | 'me' | 'x' | 'p' | 'tm';
 export type ToolKey = 'calc' | 'buy' | 'todo' | 'sms' | 'tel' | 'backup' | 'nakl' | 'set' | 'gws' | null;
 
 export type PermKey = 'a' | 'b' | 'k' | 'v' | 'p' | 's' | 'y';
@@ -17,7 +17,7 @@ export const ALL_PERM_ITEMS: Array<{ key: PermKey; label: string; desc: string }
   { key: 'k', label: 'Kassa', desc: 'Kirim, chiqim, brak, skaner' },
   { key: 'v', label: 'Sotuv', desc: 'Yangi sotuv va cheklar' },
   { key: 'p', label: 'Mahsulot', desc: 'Ombor, buyurtma, aksessuar' },
-  { key: 's', label: 'Foyda–Ziyon', desc: 'Statistika va tahlil' },
+  { key: 's', label: 'Statistika', desc: 'Statistika va tahlil' },
   { key: 'y', label: 'Yordamchi', desc: 'Material va bichilgan ish kiritish' },
 ];
 
@@ -545,6 +545,31 @@ export const orderSum = (o: RawOp): number =>
 
 export const orderLate = (o: RawOp): boolean =>
   Number(o.st ?? 0) < 3 && Boolean(o.when) && new Date(o.when!) < new Date();
+
+export const orderTimeLeft = (
+  when: string | undefined,
+  st?: number,
+): { text: string; tone: 'ok' | 'warn' | 'bad' | 'done' } => {
+  if ((st ?? 0) === 3) return { text: '✓ Yopilgan', tone: 'done' };
+  if ((st ?? 0) === 4) return { text: '✕ Bekor qilingan', tone: 'bad' };
+  if (!when) return { text: 'Vaqt belgilanmagan', tone: 'ok' };
+  const target = new Date(when).getTime();
+  if (!Number.isFinite(target)) return { text: formatWhen(when), tone: 'ok' };
+  const diffMs = target - Date.now();
+  const absMin = Math.round(Math.abs(diffMs) / 60000);
+  const absHrs = Math.floor(absMin / 60);
+  const remMin = absMin % 60;
+  const absDays = Math.floor(absHrs / 24);
+  const remHrs = absHrs % 24;
+  if (diffMs < 0) {
+    if (absDays > 0) return { text: `${absDays} kun ${remHrs} soat kechikdi`, tone: 'bad' };
+    if (absHrs > 0) return { text: `${absHrs} soat ${remMin} daq kechikdi`, tone: 'bad' };
+    return { text: `${Math.max(1, absMin)} daqiqa kechikdi`, tone: 'bad' };
+  }
+  if (absDays > 0) return { text: `${absDays} kun ${remHrs} soat qoldi`, tone: absDays <= 1 ? 'warn' : 'ok' };
+  if (absHrs > 0) return { text: `${absHrs} soat ${remMin} daq qoldi`, tone: 'warn' };
+  return { text: `${Math.max(1, absMin)} daqiqa qoldi`, tone: 'warn' };
+};
 
 export const formatWhen = (v: string | undefined): string =>
   v ? `${v.slice(0, 10).split('-').reverse().join('.')} ${v.slice(11, 16)}` : '';

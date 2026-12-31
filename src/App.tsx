@@ -17,7 +17,9 @@ import {
   fetchWorkerRecords,
   fetchWorkerSession,
   fetchWorkspaceSnapshots,
+  hasWorkerSessionHint,
   saveWorkerRecord,
+  syncBatchToSql,
   syncBootstrapToSql,
   syncRecordToSql,
   workerLogout,
@@ -59,24 +61,81 @@ import { WorkspaceBar } from './components/WorkspaceBar';
 import { YordamchiView } from './components/YordamchiView';
 
 const LAST_WS_KEY = 'daftarim_active_ws_v1';
+const LAST_WS_META_KEY = 'daftarim_ws_meta_v1';
+const RECORDS_CACHE_PREFIX = 'daftarim_recs_v1_';
 const THEME_KEY = 'theme';
 
+function readCachedWsMeta(): { id: string; name: string; role: 'owner' | 'editor' } | null {
+  try {
+    const raw = localStorage.getItem(LAST_WS_META_KEY);
+    if (!raw) return null;
+    const parsed = JSON.parse(raw) as { id?: string; name?: string; role?: string };
+    if (parsed.id && parsed.name) {
+      return {
+        id: parsed.id,
+        name: parsed.name,
+        role: parsed.role === 'editor' ? 'editor' : 'owner',
+      };
+    }
+  } catch {
+    // ignore
+  }
+  return null;
+}
+
+function readCachedRecords(wsId: string): DaftarRecord[] {
+  if (!wsId) return [];
+  try {
+    const raw = localStorage.getItem(`${RECORDS_CACHE_PREFIX}${wsId}`);
+    if (!raw) return [];
+    const parsed = JSON.parse(raw);
+    return Array.isArray(parsed) ? (parsed as DaftarRecord[]) : [];
+  } catch {
+    return [];
+  }
+}
+
+function writeCachedRecords(wsId: string, list: DaftarRecord[]): void {
+  if (!wsId) return;
+  try {
+    localStorage.setItem(`${RECORDS_CACHE_PREFIX}${wsId}`, JSON.stringify(list.slice(0, 300)));
+  } catch {
+    // ignore quota errors
+  }
+}
+
+function isPermissionDeniedError(err: unknown): boolean {
+  const code = (err as { code?: string })?.code ?? '';
+  if (code === 'permission-denied') return true;
+  const msg = (err instanceof Error ? err.message : String(err)).toLowerCase();
+  return (
+    msg.includes('missing or insufficient permissions') ||
+    msg.includes('permission-denied') ||
+    msg.includes('permission_denied')
+  );
+}
+
 export function App() {
-  const [authReady, setAuthReady] = useState(false);
+  const initialMeta = useMemo(() => readCachedWsMeta(), []);
+  const [authReady, setAuthReady] = useState(true);
+  const [cachedBootActive, setCachedBootActive] = useState(() => Boolean(initialMeta?.id));
   const [user, setUser] = useState<User | null>(null);
   const [workerSession, setWorkerSession] = useState<WorkerSessionData | null>(null);
-  const [workspaceId, setWorkspaceId] = useState('');
-  const [workspaceName, setWorkspaceName] = useState('Daftarim Business');
-  const [role, setRole] = useState<'owner' | 'editor'>('owner');
+  const [workspaceId, setWorkspaceId] = useState(() => initialMeta?.id || '');
+  const [workspaceName, setWorkspaceName] = useState(() => initialMeta?.name || 'Daftarim Business');
+  const [role, setRole] = useState<'owner' | 'editor'>(() => initialMeta?.role || 'owner');
   const [workspaces, setWorkspaces] = useState<JoinedWorkspace[]>([]);
   const [members, setMembers] = useState<WorkspaceMember[]>([]);
   const [invites, setInvites] = useState<WorkspaceInvite[]>([]);
-  const [records, setRecords] = useState<DaftarRecord[]>([]);
+  const [records, setRecords] = useState<DaftarRecord[]>(() =>
+    initialMeta?.id ? readCachedRecords(initialMeta.id) : [],
+  );
   const recordsRef = useRef<DaftarRecord[]>([]);
   useEffect(() => {
     recordsRef.current = records;
   }, [records]);
   const [bootError, setBootError] = useState('');
+  const [bootAttempt, setBootAttempt] = useState(0);
 
   // Navigation state
   const [page, setPage] = useState<PageKey>('a');
@@ -141,8 +200,10 @@ export function App() {
       setUser(u);
       if (u) {
         setWorkerSession(null);
+        setBootError('');
+        setCachedBootActive(false);
         setAuthReady(true);
-      } else {
+      } else if (hasWorkerSessionHint()) {
         const ws = await fetchWorkerSession();
         if (!active) return;
         if (ws) {
@@ -150,6 +211,14 @@ export function App() {
           setWorkspaceId(ws.workspaceId);
           setWorkspaceName(ws.workspaceName);
           setRole('editor');
+          try {
+            localStorage.setItem(
+              LAST_WS_META_KEY,
+              JSON.stringify({ id: ws.workspaceId, name: ws.workspaceName, role: 'editor' }),
+            );
+          } catch {
+            // ignore
+          }
         } else {
           setWorkerSession(null);
           setWorkspaceId('');
@@ -157,7 +226,27 @@ export function App() {
           setMembers([]);
           setInvites([]);
           setWorkspaces([]);
+          try {
+            localStorage.removeItem(LAST_WS_META_KEY);
+          } catch {
+            // ignore
+          }
         }
+        setCachedBootActive(false);
+        setAuthReady(true);
+      } else {
+        setWorkerSession(null);
+        setWorkspaceId('');
+        setRecords([]);
+        setMembers([]);
+        setInvites([]);
+        setWorkspaces([]);
+        try {
+          localStorage.removeItem(LAST_WS_META_KEY);
+        } catch {
+          // ignore
+        }
+        setCachedBootActive(false);
         setAuthReady(true);
       }
     });
@@ -172,6 +261,15 @@ export function App() {
     setWorkspaceId(ws.workspaceId);
     setWorkspaceName(ws.workspaceName);
     setRole('editor');
+    setCachedBootActive(false);
+    try {
+      localStorage.setItem(
+        LAST_WS_META_KEY,
+        JSON.stringify({ id: ws.workspaceId, name: ws.workspaceName, role: 'editor' }),
+      );
+    } catch {
+      // ignore
+    }
     const firstAllowed =
       (['y', 'a', 'b', 'k', 'v', 'p', 's'] as Array<Exclude<PageKey, 'my' | 'ord'>>).find(
         (k) => ws.perms[k],
@@ -229,7 +327,15 @@ export function App() {
           return;
         }
 
-        const profile = await bootstrapUserAndWorkspace(user);
+        let profile: { activeWorkspaceId?: string } | null = null;
+        try {
+          profile = await bootstrapUserAndWorkspace(user);
+        } catch (fsErr) {
+          if (!isPermissionDeniedError(fsErr)) throw fsErr;
+          // Live Firestore rules may block password-auth emailVerified:false accounts —
+          // fall back transparently to verified Express + Cloud SQL PostgreSQL workspace.
+          console.warn('Firestore bootstrap denied, using Cloud SQL workspace fallback');
+        }
         if (!active) return;
 
         let joinedList: JoinedWorkspace[] = [];
@@ -245,7 +351,7 @@ export function App() {
             ? preferredWs
             : '';
 
-        let chosenId = validPreferred || profile.activeWorkspaceId;
+        let chosenId = validPreferred || profile?.activeWorkspaceId || user.uid;
         const matched = joinedList.find((w) => w.workspaceId === chosenId);
         let chosenName = matched?.workspaceName || user.displayName || getSavedBizName() || 'Daftarim Business';
         let chosenRole: 'owner' | 'editor' = matched?.role || 'owner';
@@ -263,37 +369,61 @@ export function App() {
           }
         }
 
+        if (!profile) {
+          let sqlOk = await syncBootstrapToSql(chosenId, chosenName, chosenRole);
+          if (!sqlOk && active) {
+            await new Promise((r) => setTimeout(r, 1200));
+            sqlOk = await syncBootstrapToSql(chosenId, chosenName, chosenRole);
+          }
+          if (!active) return;
+          if (!sqlOk) {
+            console.warn('Cloud SQL bootstrap retry failed; continuing with local cache');
+          }
+        } else {
+          void syncBootstrapToSql(chosenId, chosenName, chosenRole);
+        }
         setWorkspaceId(chosenId);
         setWorkspaceName(chosenName);
         setRole(chosenRole);
-        void syncBootstrapToSql(chosenId, chosenName, chosenRole);
         try {
           localStorage.setItem(LAST_WS_KEY, chosenId);
+          localStorage.setItem(
+            LAST_WS_META_KEY,
+            JSON.stringify({ id: chosenId, name: chosenName, role: chosenRole }),
+          );
         } catch {
           // ignore
         }
       } catch (err) {
         if (!active) return;
-        setBootError(err instanceof Error ? err.message : 'Ulanishda xatolik yuz berdi');
+        setBootError(
+          isPermissionDeniedError(err)
+            ? 'Server ruxsati kutilmoqda. Qayta urinib ko‘ring yoki Chiqish tugmasini bosing.'
+            : (err instanceof Error ? err.message : '') || 'Ulanishda xatolik yuz berdi',
+        );
       }
     };
     void boot();
     return () => {
       active = false;
     };
-  }, [user, notify]);
+  }, [user, notify, bootAttempt]);
 
   // Firestore subscriptions
   useEffect(() => {
     if (!user) return;
-    return subscribeUserWorkspaces(user.uid, (list) => {
-      setWorkspaces(list);
-      const cur = list.find((w) => w.workspaceId === workspaceId);
-      if (cur) {
-        setWorkspaceName(cur.workspaceName);
-        setRole(cur.role);
-      }
-    });
+    return subscribeUserWorkspaces(
+      user.uid,
+      (list) => {
+        setWorkspaces(list);
+        const cur = list.find((w) => w.workspaceId === workspaceId);
+        if (cur) {
+          setWorkspaceName(cur.workspaceName);
+          setRole(cur.role);
+        }
+      },
+      () => {},
+    );
   }, [user, workspaceId]);
 
   const mapSnapshotsToRecords = (snapshots: SnapshotRow[]): DaftarRecord[] =>
@@ -312,11 +442,23 @@ export function App() {
   useEffect(() => {
     if (!workerSession || user) return;
     let active = true;
+    const cached = readCachedRecords(workerSession.workspaceId);
+    if (cached.length > 0 && recordsRef.current.length === 0) {
+      setRecords(cached);
+    }
     const load = async () => {
       const res = await fetchWorkerRecords(workerSession.token);
-      if (!active) return;
-      if (!res) return;
-      setRecords(mapSnapshotsToRecords(res.snapshots));
+      if (!active || !res) return;
+      if (res.unauthorized) {
+        setWorkerSession(null);
+        setWorkspaceId('');
+        setRecords([]);
+        notify('Sessiya tugadi. Qayta kiring.');
+        return;
+      }
+      const mapped = mapSnapshotsToRecords(res.snapshots);
+      setRecords(mapped);
+      writeCachedRecords(workerSession.workspaceId, mapped);
       if (res.perms && res.workerName) {
         setWorkerSession((prev) =>
           prev &&
@@ -330,27 +472,66 @@ export function App() {
     void load();
     const timer = setInterval(() => {
       if (document.visibilityState === 'visible') void load();
-    }, 6000);
+    }, 8000);
     return () => {
       active = false;
       clearInterval(timer);
     };
-  }, [workerSession?.token, user]);
+  }, [workerSession?.token, workerSession?.workspaceId, user, notify]);
 
   useEffect(() => {
     if (!workspaceId || !user) return;
-    const unsubRecs = subscribeRecords(workspaceId, setRecords, (err) => {
-      notify(err.message || 'Ma’lumotlarni yuklashda xatolik');
-    });
-    const unsubMems = subscribeMembers(workspaceId, setMembers);
+    let active = true;
+    let sqlFallbackTimer: ReturnType<typeof setInterval> | null = null;
+    const cached = readCachedRecords(workspaceId);
+    if (cached.length > 0 && recordsRef.current.length === 0) {
+      setRecords(cached);
+    }
+
+    const loadFromSql = async () => {
+      const snaps = await fetchWorkspaceSnapshots(workspaceId);
+      if (!active || !snaps) return;
+      if (snaps.length > 0 || recordsRef.current.length === 0) {
+        const mapped = mapSnapshotsToRecords(snaps);
+        setRecords(mapped);
+        writeCachedRecords(workspaceId, mapped);
+      }
+    };
+
+    const startSqlFallback = () => {
+      if (sqlFallbackTimer) return;
+      void loadFromSql();
+      sqlFallbackTimer = setInterval(() => {
+        if (document.visibilityState === 'visible') void loadFromSql();
+      }, 10000);
+    };
+
+    // Always kick off fast SQL read if cache is empty so first load never waits on denied Firestore
+    if (cached.length === 0) {
+      void loadFromSql();
+    }
+
+    const unsubRecs = subscribeRecords(
+      workspaceId,
+      (list) => {
+        setRecords(list);
+        writeCachedRecords(workspaceId, list);
+      },
+      () => {
+        startSqlFallback();
+      },
+    );
+    const unsubMems = subscribeMembers(workspaceId, setMembers, () => {});
     const unsubInvs =
-      role === 'owner' ? subscribeInvites(workspaceId, setInvites) : () => {};
+      role === 'owner' ? subscribeInvites(workspaceId, setInvites, () => {}) : () => {};
     return () => {
+      active = false;
+      if (sqlFallbackTimer) clearInterval(sqlFallbackTimer);
       unsubRecs();
       unsubMems();
       unsubInvs();
     };
-  }, [workspaceId, user, role, notify]);
+  }, [workspaceId, user, role]);
 
   const handleSaveRecord = useCallback(
     async (id: string, payload: Record<string, unknown>) => {
@@ -391,14 +572,42 @@ export function App() {
         });
         return;
       }
-      await saveRecord(workspaceId, id, safe);
-      void syncRecordToSql(
+      // Optimistically update local state & cache so UI updates instantly
+      setRecords((list) => {
+        const nextRec = { ...safe, id, at: now } as DaftarRecord;
+        const idx = list.findIndex((r) => r.id === id);
+        const updated =
+          idx >= 0 ? list.map((item, i) => (i === idx ? nextRec : item)) : [...list, nextRec];
+        writeCachedRecords(workspaceId, updated);
+        return updated;
+      });
+      try {
+        await saveRecord(workspaceId, id, safe);
+      } catch (err) {
+        if (!isPermissionDeniedError(err)) {
+          throw err;
+        }
+        // Fallback smoothly to Cloud SQL mirror when Firestore rules reject password-auth writes
+      }
+      const ok = await syncRecordToSql(
         workspaceId,
         id,
         safe.k,
         safe as unknown as Record<string, unknown>,
         now,
       );
+      if (!ok) {
+        // Retry once quietly so worker login & cross-device mirror stay in sync
+        setTimeout(() => {
+          void syncRecordToSql(
+            workspaceId,
+            id,
+            safe.k,
+            safe as unknown as Record<string, unknown>,
+            now,
+          );
+        }, 1500);
+      }
     },
     [workspaceId, workerSession, user],
   );
@@ -423,6 +632,14 @@ export function App() {
 
   const handleSignOut = async () => {
     try {
+      try {
+        localStorage.removeItem(LAST_WS_META_KEY);
+        localStorage.removeItem(LAST_WS_KEY);
+      } catch {
+        // ignore
+      }
+      setBootError('');
+      setCachedBootActive(false);
       if (workerSession && !user) {
         await workerLogout();
         setWorkerSession(null);
@@ -551,28 +768,54 @@ export function App() {
       savedBiz && (!workspaceName || workspaceName === 'Asosiy daftar' || workspaceName === 'Daftarim Business')
         ? savedBiz
         : workspaceName;
-    const mirrorAll = async () => {
-      await syncBootstrapToSql(workspaceId, effectiveBizName, role);
-      if (cancelled) return;
-      records.forEach((r) => {
-        // Mirror all records into Cloud SQL so server-backed worker login (e.g. Takoma + 12345678) always works!
-        const opsLen = Array.isArray(r.ops) ? r.ops.length : 0;
-        const sqlKey = `${workspaceId}:${r.id}:${r.at || 0}:${opsLen}:${r.code || ''}:${r.n || ''}`;
-        if (!mirroredSqlKeysRef.current.has(sqlKey)) {
-          mirroredSqlKeysRef.current.add(sqlKey);
-          void syncRecordToSql(
-            workspaceId,
-            r.id,
-            r.k || 'c',
-            r as unknown as Record<string, unknown>,
-            typeof r.at === 'number' ? r.at : Date.now(),
-          );
+
+    // Debounce & send ALL unsynced records in ONE single batch HTTP request (fast on Android!)
+    const timer = setTimeout(() => {
+      const mirrorAll = async () => {
+        const pending: Array<{
+          key: string;
+          recordId: string;
+          kind: string;
+          payload: Record<string, unknown>;
+          clientAt: number;
+        }> = [];
+        for (const r of records) {
+          const opsLen = Array.isArray(r.ops) ? r.ops.length : 0;
+          const sqlKey = `${workspaceId}:${r.id}:${r.at || 0}:${opsLen}:${r.code || ''}:${r.n || ''}:${JSON.stringify(r.off || {})}`;
+          if (!mirroredSqlKeysRef.current.has(sqlKey)) {
+            pending.push({
+              key: sqlKey,
+              recordId: r.id,
+              kind: r.k || 'c',
+              payload: r as unknown as Record<string, unknown>,
+              clientAt: typeof r.at === 'number' ? r.at : Date.now(),
+            });
+          }
         }
-      });
-    };
-    void mirrorAll();
+        if (pending.length === 0 || cancelled) return;
+        const bootOk = await syncBootstrapToSql(workspaceId, effectiveBizName, role);
+        if (!bootOk || cancelled) return;
+        // Prioritize worker records first so worker logins work immediately
+        pending.sort((a, b) => (a.kind === 'x' ? -1 : b.kind === 'x' ? 1 : 0));
+        const ok = await syncBatchToSql(
+          workspaceId,
+          pending.map(({ recordId, kind, payload, clientAt }) => ({
+            recordId,
+            kind,
+            payload,
+            clientAt,
+          })),
+        );
+        if (ok) {
+          pending.forEach((p) => mirroredSqlKeysRef.current.add(p.key));
+        }
+      };
+      void mirrorAll();
+    }, 900);
+
     return () => {
       cancelled = true;
+      clearTimeout(timer);
     };
   }, [isOwner, role, workspaceId, workspaceName, records]);
 
@@ -699,15 +942,7 @@ export function App() {
     return () => window.removeEventListener('popstate', onPopState);
   }, []);
 
-  if (!authReady) {
-    return (
-      <div className="min-h-screen flex items-center justify-center bg-[var(--bg)] text-[var(--mute)]">
-        Yuklanmoqda...
-      </div>
-    );
-  }
-
-  if (!user && !workerSession) {
+  if (!user && !workerSession && !(cachedBootActive && workspaceId)) {
     return <SignInView onWorkerSessionLogin={handleWorkerSessionLogin} />;
   }
 
@@ -716,10 +951,26 @@ export function App() {
       <div className="min-h-screen flex flex-col items-center justify-center bg-[var(--bg)] text-[var(--ink)] px-4 text-center">
         {bootError ? (
           <>
-            <p className="text-[var(--debt)] mb-3 text-sm">{bootError}</p>
-            <button type="button" className="daftar-primary-btn px-4 py-2 rounded-xl" onClick={() => void handleSignOut()}>
-              Chiqish
-            </button>
+            <p className="text-[var(--debt)] mb-4 text-sm max-w-[340px] leading-relaxed">{bootError}</p>
+            <div className="flex items-center gap-2">
+              <button
+                type="button"
+                className="daftar-primary-btn px-4 py-2 rounded-xl"
+                onClick={() => {
+                  setBootError('');
+                  setBootAttempt((n) => n + 1);
+                }}
+              >
+                Qayta urinish
+              </button>
+              <button
+                type="button"
+                className="px-4 py-2 rounded-xl border border-[var(--line)] bg-[var(--card)] text-[var(--ink)] text-sm cursor-pointer"
+                onClick={() => void handleSignOut()}
+              >
+                Chiqish
+              </button>
+            </div>
           </>
         ) : (
           <p className="text-[var(--mute)] text-sm">Daftar yuklanmoqda...</p>
@@ -799,7 +1050,7 @@ export function App() {
     },
     {
       key: 's',
-      label: 'Foyda–Ziyon',
+      label: 'Statistika',
       icon: (
         <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
           <path d="M5 19V11M12 19V5M19 19v-7" />
@@ -893,6 +1144,7 @@ export function App() {
                 <WorkerDetailView
                   workspaceId={workspaceId}
                   worker={activePerson}
+                  allRecords={records}
                   isOwner={isOwner}
                   businessName={workspaceName}
                   onSaveRecord={handleSaveRecord}
@@ -903,6 +1155,7 @@ export function App() {
                 <PersonDetailView
                   workspaceId={workspaceId}
                   person={activePerson}
+                  onSaveRecord={handleSaveRecord}
                   onBack={() => {
                     setOpenPersonId(null);
                     if (bazaTab === 'me') setBazaTab('m');
@@ -975,7 +1228,9 @@ export function App() {
                 )}
                 {(page === 'p' || page === 'ord') && (
                   <ProductsView
+                    key={page}
                     initialTab={page === 'ord' ? 'orders' : 'stock'}
+                    viewMode={page === 'ord' ? 'orders' : 'stock'}
                     records={records}
                     onSaveRecord={handleSaveRecord}
                     onOpenInvoice={setInvoice}
@@ -1016,6 +1271,7 @@ export function App() {
                     <WorkerDetailView
                       workspaceId={workspaceId}
                       worker={currentWorker}
+                      allRecords={records}
                       isOwner={false}
                       businessName={workspaceName}
                       onSaveRecord={handleSaveRecord}

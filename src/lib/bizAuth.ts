@@ -124,6 +124,18 @@ function mapAuthError(err: unknown): Error {
   if (code === 'auth/network-request-failed') {
     return new Error('Internet aloqasini tekshiring.');
   }
+  if (code === 'auth/unauthorized-domain') {
+    return new Error('Bu sayt manzili Firebase ruxsat etilgan domenlar ro‘yxatida yo‘q.');
+  }
+  if (code === 'auth/too-many-requests') {
+    return new Error('Juda ko‘p urinish. Bir oz kutib qayta urinib ko‘ring.');
+  }
+  if (code === 'auth/invalid-email') {
+    return new Error('Business nomi noto‘g‘ri formatda. Boshqa nom kiriting.');
+  }
+  if (code) {
+    return new Error(`Kirishda xatolik (${code}). Qayta urinib ko‘ring.`);
+  }
   return err instanceof Error ? err : new Error('Kirishda xatolik yuz berdi.');
 }
 

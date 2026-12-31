@@ -216,24 +216,55 @@ export function AsosiyView({
         </span>
       </button>
 
-      {/* Purple→blue hero button: Farqi (klent – ta’minot) */}
-      <button type="button" className="hero herobtn" onClick={() => onNavigate('s')}>
-        <span>Farqi (klent – ta’minot) ›</span>
-        <b>
-          {stats.diff < 0 ? '−' : '+'}
-          {fmt(Math.abs(stats.diff))}
-        </b>
-        <span>{stats.diff < 0 ? 'Qarzimiz ko‘proq' : 'Haqimiz ko‘proq'}</span>
-      </button>
+      {/* Compact side-by-side Farq & Sof holat matching Kassa & Ombor */}
+      <div className="sum mt-2">
+        <button
+          type="button"
+          className="ktile"
+          onClick={() => onNavigate('s')}
+          style={{
+            borderColor: 'rgba(106, 53, 232, 0.55)',
+            background: 'linear-gradient(135deg, rgba(106, 53, 232, 0.22), rgba(47, 111, 224, 0.14))',
+          }}
+        >
+          <span className="kh">Farq ›</span>
+          <span className="kr">
+            <small>Klent − Ta’minot</small>
+          </span>
+          <span className="kr ktot" style={{ borderTop: 0, paddingTop: 2 }}>
+            <b className={`text-[15px] ${stats.diff < 0 ? 'd' : 'g'}`}>
+              {stats.diff < 0 ? '−' : '+'}
+              {fmt(Math.abs(stats.diff))}
+            </b>
+          </span>
+          <span className="kr">
+            <small>{stats.diff < 0 ? 'Qarzimiz ko‘proq' : 'Haqimiz ko‘proq'}</small>
+          </span>
+        </button>
 
-      {/* Green→teal→blue hero button: Sof holat */}
-      <button type="button" className="hero sof-hero herobtn" onClick={() => onNavigate('s')}>
-        <span>Sof holat (boringiz – qarzingiz) ›</span>
-        <b>{fmt(stats.own)}</b>
-        <span>
-          Boringiz: {fmt(stats.have)} · Qarzingiz: {fmt(stats.debt)}
-        </span>
-      </button>
+        <button
+          type="button"
+          className="ktile"
+          onClick={() => onNavigate('s')}
+          style={{
+            borderColor: 'rgba(16, 185, 129, 0.55)',
+            background: 'linear-gradient(135deg, rgba(16, 185, 129, 0.22), rgba(14, 165, 233, 0.14))',
+          }}
+        >
+          <span className="kh" style={{ color: '#10b981' }}>Sof holat ›</span>
+          <span className="kr">
+            <small>Bor − Qarz</small>
+          </span>
+          <span className="kr ktot" style={{ borderTop: 0, paddingTop: 2 }}>
+            <b className={`text-[15px] ${stats.own < 0 ? 'd' : 'g'}`}>
+              {fmt(stats.own)}
+            </b>
+          </span>
+          <span className="kr">
+            <small>Bor: {fmt(stats.have)}</small>
+          </span>
+        </button>
+      </div>
 
       {/* Birthday calendar export button */}
       <button

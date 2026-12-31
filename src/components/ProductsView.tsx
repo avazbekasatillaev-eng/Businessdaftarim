@@ -22,6 +22,7 @@ import {
   nowDT,
   orderLate,
   orderSum,
+  orderTimeLeft,
   ordersList,
   r2,
   stampRu,
@@ -39,6 +40,7 @@ import type { PrefillSale } from './SalesView';
 interface ProductsViewProps {
   records: DaftarRecord[];
   initialTab?: ProdTab;
+  viewMode?: 'stock' | 'orders';
   onSaveRecord: (id: string, payload: Record<string, unknown>) => Promise<void>;
   onOpenInvoice: (inv: InvoiceData) => void;
   onOpenReport: (key: 'stock' | 'orders' | 'aks' | 'sales') => void;
@@ -50,6 +52,7 @@ interface ProductsViewProps {
 export function ProductsView({
   records,
   initialTab,
+  viewMode,
   onSaveRecord,
   onOpenInvoice,
   onOpenReport,
@@ -57,10 +60,14 @@ export function ProductsView({
   onConvertOrderToSale,
   onNotify,
 }: ProductsViewProps) {
-  const [tab, setTab] = useState<ProdTab>(initialTab || 'stock');
+  const [tab, setTab] = useState<ProdTab>(
+    viewMode === 'orders' ? 'orders' : initialTab && initialTab !== 'orders' ? initialTab : 'stock',
+  );
   useEffect(() => {
-    if (initialTab) setTab(initialTab);
-  }, [initialTab]);
+    if (viewMode === 'orders') setTab('orders');
+    else if (viewMode === 'stock') setTab((prev) => (prev === 'orders' ? 'stock' : prev));
+    else if (initialTab) setTab(initialTab);
+  }, [initialTab, viewMode]);
   const [search, setSearch] = useState('');
   const [stockFilter, setStockFilter] = useState<'all' | 'in' | 'out'>('all');
   const [busy, setBusy] = useState(false);
@@ -106,6 +113,15 @@ export function ProductsView({
   const [oItemQty, setOItemQty] = useState('1');
   const [oItemPrice, setOItemPrice] = useState('');
   const [oItemCost, setOItemCost] = useState('');
+
+  // Quick order state (single-frame list + compact Nomi | Soni | Qiymati row)
+  const [quickOrdOpen, setQuickOrdOpen] = useState(false);
+  const [qOrdItems, setQOrdItems] = useState<SaleItem[]>([]);
+  const [qOrdName, setQOrdName] = useState('');
+  const [qOrdQty, setQOrdQty] = useState('1');
+  const [qOrdPrice, setQOrdPrice] = useState('');
+  const [qOrdNote, setQOrdNote] = useState('');
+  const [ordHistOpen, setOrdHistOpen] = useState(true);
 
   // History state
   const [histMonth, setHistMonth] = useState(ymd().slice(0, 7));
@@ -487,6 +503,76 @@ export function ProductsView({
     const ops = getOps(doc).map((o) => (o.id === id ? { ...o, st } : o));
     await onSaveRecord(docId, { k: 'o', n: '', ph: '', ops });
     onNotify(`Holat: ${ORDER_STATUS[st]}`);
+  };
+
+  const addQuickOrderItem = (): SaleItem[] | null => {
+    const nm = qOrdName.trim();
+    const q = dec(qOrdQty);
+    if (!nm || q <= 0) {
+      onNotify('Tovar nomi va sonini kiriting');
+      return null;
+    }
+    const matched = prods.find((p) => p.n.toLowerCase() === nm.toLowerCase());
+    const priceVal = qOrdPrice.trim() ? dec(qOrdPrice) : Number(matched?.s || 0);
+    const nextItem: SaleItem = {
+      n: nm,
+      q,
+      price: Math.max(0, priceVal),
+      ...(matched?.c ? { c: matched.c } : {}),
+      ...(matched?.u ? { u: matched.u } : {}),
+    };
+    const nextList = [...qOrdItems, nextItem];
+    setQOrdItems(nextList);
+    setQOrdName('');
+    setQOrdQty('1');
+    setQOrdPrice('');
+    return nextList;
+  };
+
+  const saveQuickOrder = async () => {
+    let finalItems = [...qOrdItems];
+    if (qOrdName.trim() && dec(qOrdQty) > 0) {
+      const added = addQuickOrderItem();
+      if (!added) return;
+      finalItems = added;
+    }
+    if (finalItems.length === 0) {
+      onNotify('Kamida bitta tovar nomi va sonini kiriting');
+      return;
+    }
+    setBusy(true);
+    try {
+      const docId = `buyurtma-${ymd().slice(0, 7)}`;
+      const doc = records.find((r) => r.id === docId);
+      const ops = [...getOps(doc)];
+      const titleName =
+        finalItems.length === 1
+          ? finalItems[0].n
+          : `${finalItems[0].n} (+${finalItems.length - 1})`;
+      const entry: RawOp = {
+        id: uid(),
+        name: titleName,
+        phone: '',
+        src: 'm',
+        when: '',
+        addr: '',
+        note: qOrdNote.trim(),
+        st: 0,
+        items: finalItems,
+        made: stampRu(),
+      };
+      ops.push(entry);
+      await onSaveRecord(docId, { k: 'o', n: '', ph: '', ops });
+      setQOrdItems([]);
+      setQOrdName('');
+      setQOrdQty('1');
+      setQOrdPrice('');
+      setQOrdNote('');
+      setQuickOrdOpen(false);
+      onNotify('Tezkor buyurtma saqlandi');
+    } finally {
+      setBusy(false);
+    }
   };
 
   // Accessories helpers
@@ -975,128 +1061,138 @@ export function ProductsView({
           </label>
 
           <h3>Yuklar ({oItems.length})</h3>
-          {oItems.map((it, i) => {
-            const matched = prods.find((p) => p.n.toLowerCase() === it.n.toLowerCase());
-            const uc = it.c !== undefined && it.c > 0 ? it.c : matched?.c || 0;
-            const ip = uc > 0 ? r2((it.price - uc) * it.q) : 0;
-            return (
-              <div
-                key={i}
-                className="rounded-xl p-2 mb-1.5"
-                style={{ background: 'var(--bg)', border: '1px solid var(--line)' }}
-              >
-                <div className="flex items-center justify-between gap-2">
-                  <div className="min-w-0">
-                    <b className="text-[13px] block truncate">{it.n}</b>
-                    <small>
-                      {it.q} × {nf(it.price)} = <b>{fmt(r2(it.q * it.price))}</b>
-                      {uc > 0 && (
-                        <>
-                          {' '}· Foyda: <span className={ip >= 0 ? 'g' : 'd'}>{nf(ip)}</span>
-                        </>
-                      )}
-                    </small>
-                  </div>
-                  <button
-                    type="button"
-                    className="trash"
-                    style={{ padding: '4px 8px', height: 32 }}
-                    onClick={() => setOItems(oItems.filter((_, x) => x !== i))}
-                  >
-                    🗑
-                  </button>
-                </div>
-              </div>
-            );
-          })}
-
           {oItems.length > 0 && (
             <div
-              className="rounded-xl p-2.5 mb-2.5"
-              style={{ background: 'rgba(106, 53, 232, 0.1)', border: '1px solid var(--main)' }}
+              className="rounded-xl mb-2.5 overflow-hidden"
+              style={{ background: 'var(--bg)', border: '1px solid var(--line)' }}
             >
-              <div className="kv" style={{ padding: '1px 0' }}>
-                <small>Jami summa</small>
-                <b className="v">{fmt(formStats.total)}</b>
+              {oItems.map((it, i) => {
+                const matched = prods.find((p) => p.n.toLowerCase() === it.n.toLowerCase());
+                const uc = it.c !== undefined && it.c > 0 ? it.c : matched?.c || 0;
+                const ip = uc > 0 ? r2((it.price - uc) * it.q) : 0;
+                return (
+                  <div
+                    key={i}
+                    className="flex items-center justify-between gap-2 px-2.5 py-2"
+                    style={{
+                      borderBottom: i < oItems.length - 1 ? '1px solid var(--line)' : 'none',
+                    }}
+                  >
+                    <div className="min-w-0">
+                      <b className="text-[12.5px] block truncate">
+                        {i + 1}. {it.n}
+                      </b>
+                      <small className="text-[11px]">
+                        {it.q} × {nf(it.price)} = <b>{fmt(r2(it.q * it.price))}</b>
+                        {uc > 0 && (
+                          <>
+                            {' '}· <span className={ip >= 0 ? 'g' : 'd'}>Foyda: {nf(ip)}</span>
+                          </>
+                        )}
+                      </small>
+                    </div>
+                    <button
+                      type="button"
+                      className="trash"
+                      style={{ padding: '4px 8px', minHeight: 28, height: 28 }}
+                      onClick={() => setOItems(oItems.filter((_, x) => x !== i))}
+                    >
+                      🗑
+                    </button>
+                  </div>
+                );
+              })}
+              <div
+                className="px-2.5 py-2"
+                style={{ background: 'rgba(106, 53, 232, 0.1)', borderTop: '1px solid var(--main)' }}
+              >
+                <div className="kv" style={{ padding: '1px 0' }}>
+                  <small>Jami summa</small>
+                  <b className="v">{fmt(formStats.total)}</b>
+                </div>
+                {formStats.hasCost && (
+                  <div className="kv" style={{ padding: '1px 0' }}>
+                    <small>Kutilayotgan foyda ({formStats.margin}%)</small>
+                    <b className={formStats.profit >= 0 ? 'g' : 'd'}>{fmt(formStats.profit)}</b>
+                  </div>
+                )}
               </div>
-              {formStats.hasCost && (
-                <>
-                  <div className="kv" style={{ padding: '1px 0' }}>
-                    <small>Taxminiy tan narx</small>
-                    <b>{fmt(formStats.cost)}</b>
-                  </div>
-                  <div className="kv" style={{ padding: '1px 0' }}>
-                    <small>Kutilayotgan foyda</small>
-                    <b className={formStats.profit >= 0 ? 'g' : 'd'}>
-                      {fmt(formStats.profit)} ({formStats.margin}%)
-                    </b>
-                  </div>
-                </>
-              )}
             </div>
           )}
 
           {prods.length > 0 && (
-            <label>
-              Ombordan tanlash (ixtiyoriy)
-              <select
-                value=""
-                onChange={(e) => {
-                  const found = prods.find((p) => p.n === e.target.value);
-                  if (found) {
-                    setOItemName(found.n);
-                    setOItemPrice(String(found.s || ''));
-                    setOItemCost(String(found.c || ''));
-                  }
-                }}
-              >
-                <option value="">— Mahsulot tanlang yoki pastda yozing —</option>
-                {prods.map((p, idx) => (
-                  <option key={`${p.n}-${idx}`} value={p.n}>
-                    {p.n} ({p.q} {p.u}) — {nf(p.s)}
-                  </option>
-                ))}
-              </select>
-            </label>
+            <select
+              value=""
+              style={{ minHeight: 38, marginBottom: 6, fontSize: 12.5 }}
+              onChange={(e) => {
+                const found = prods.find((p) => p.n === e.target.value);
+                if (found) {
+                  setOItemName(found.n);
+                  setOItemPrice(String(found.s || ''));
+                  setOItemCost(String(found.c || ''));
+                }
+              }}
+            >
+              <option value="">— Ombordan tanlash (ixtiyoriy) —</option>
+              {prods.map((p, idx) => (
+                <option key={`${p.n}-${idx}`} value={p.n}>
+                  {p.n} ({p.q} {p.u}) — {nf(p.s)}
+                </option>
+              ))}
+            </select>
           )}
-          <input
-            placeholder="Yuk nomi (yangi yoki mavjud)"
-            value={oItemName}
-            onChange={(e) => setOItemName(e.target.value)}
-          />
-          <div className="grid grid-cols-3 gap-1.5">
+
+          {/* Compact single row: Tovar nomi | Soni | Qiymati */}
+          <div className="grid gap-1.5 mb-1.5" style={{ gridTemplateColumns: 'minmax(0,1.6fr) minmax(0,0.62fr) minmax(0,1fr)' }}>
+            <input
+              placeholder="Tovar nomi"
+              value={oItemName}
+              onChange={(e) => setOItemName(e.target.value)}
+              style={{ minWidth: 0, minHeight: 36, marginBottom: 0, fontSize: 12.5, padding: '6px 8px' }}
+            />
             <input
               type="text"
               inputMode="decimal"
               placeholder="Soni"
               value={oItemQty}
               onChange={(e) => setOItemQty(e.target.value)}
+              style={{ minWidth: 0, minHeight: 36, marginBottom: 0, fontSize: 12.5, padding: '6px 8px' }}
             />
             <input
               type="text"
               inputMode="decimal"
-              placeholder="Sotuv narxi"
+              placeholder="Qiymati"
               value={oItemPrice}
               onChange={(e) => setOItemPrice(e.target.value)}
-            />
-            <input
-              type="text"
-              inputMode="decimal"
-              placeholder="Tan narxi"
-              value={oItemCost}
-              onChange={(e) => setOItemCost(e.target.value)}
+              style={{ minWidth: 0, minHeight: 36, marginBottom: 0, fontSize: 12.5, padding: '6px 8px' }}
             />
           </div>
-          <button
-            type="button"
-            className="w-full mb-2"
-            onClick={() => addOrderItem()}
-          >
-            + Yuk qo‘shish
-          </button>
-          <button type="button" className="p w-full" onClick={() => void saveOrder()} disabled={busy}>
-            Saqlash
-          </button>
+          <input
+            type="text"
+            inputMode="decimal"
+            placeholder="Tan narxi (ixtiyoriy — foyda uchun)"
+            value={oItemCost}
+            onChange={(e) => setOItemCost(e.target.value)}
+            style={{ minHeight: 34, marginBottom: 8, fontSize: 12, padding: '5px 8px' }}
+          />
+          <div className="two" style={{ gap: 8 }}>
+            <button
+              type="button"
+              onClick={() => addOrderItem()}
+              style={{ minHeight: 40, fontSize: 13, fontWeight: 700 }}
+            >
+              + Qo‘shish
+            </button>
+            <button
+              type="button"
+              className="p"
+              style={{ minHeight: 40, fontSize: 13, fontWeight: 700 }}
+              onClick={() => void saveOrder()}
+              disabled={busy}
+            >
+              Saqlash
+            </button>
+          </div>
         </div>
       </div>
     );
@@ -1279,21 +1375,22 @@ export function ProductsView({
 
   return (
     <div>
-      <h1>Mahsulot</h1>
+      <h1>{viewMode === 'orders' ? 'Buyurtmalar' : 'Mahsulot'}</h1>
 
-      <div className="ptabs">
-        {([
-          ['stock', 'Ombor'],
-          ['have', 'Mavjud'],
-          ['orders', 'Buyurtma'],
-          ['hist', 'Tarix'],
-          ['aks', 'Aksessuar'],
-        ] as Array<[ProdTab, string]>).map(([k, label]) => (
-          <button key={k} type="button" className={tab === k ? 'p' : ''} onClick={() => setTab(k)}>
-            {label}
-          </button>
-        ))}
-      </div>
+      {viewMode !== 'orders' && (
+        <div className="ptabs">
+          {([
+            ['stock', 'Ombor'],
+            ['have', 'Mavjud'],
+            ['hist', 'Tarix'],
+            ['aks', 'Aksessuar'],
+          ] as Array<[ProdTab, string]>).map(([k, label]) => (
+            <button key={k} type="button" className={tab === k ? 'p' : ''} onClick={() => setTab(k)}>
+              {label}
+            </button>
+          ))}
+        </div>
+      )}
 
       <button
         type="button"
@@ -1396,19 +1493,49 @@ export function ProductsView({
       {/* BUYURTMA */}
       {tab === 'orders' && (() => {
         const openOrds = orders.filter((o) => Number(o.st ?? 0) < 3);
+        const closedOrds = orders
+          .filter((o) => Number(o.st ?? 0) >= 3)
+          .sort((a, b) => String(b.when || b.made || '').localeCompare(String(a.when || a.made || '')));
         const today = ymd();
         const dueToday = openOrds.filter((o) => (o.when || '').slice(0, 10) === today).length;
         const late = openOrds.filter(orderLate).length;
-        const filtered = orders
-          .filter((o) => (ordStatus === 'all' ? true : Number(o.st ?? 0) === ordStatus))
-          .filter((o) => (ordSrc === 'all' ? true : (o.src || 'm') === ordSrc));
+
+        const urgencyMs = (o: RawOp): number => {
+          if (!o.when) return Number.MAX_SAFE_INTEGER;
+          const t = new Date(o.when).getTime();
+          return Number.isFinite(t) ? t : Number.MAX_SAFE_INTEGER - 1;
+        };
+
+        const matchesFilters = (o: RawOp) =>
+          (ordStatus === 'all' ? true : Number(o.st ?? 0) === ordStatus) &&
+          (ordSrc === 'all' ? true : (o.src || 'm') === ordSrc);
+
+        const activeList = openOrds
+          .filter(matchesFilters)
+          .sort((a, b) => urgencyMs(a) - urgencyMs(b));
+        const historyList = closedOrds.filter(matchesFilters);
 
         const openStats = calcOrderStats(openOrds.flatMap((o) => o.items || []));
+        const qOrdTotal = r2(qOrdItems.reduce((s, x) => s + x.q * x.price, 0));
+
+        const deadlineBadgeStyle = (when: string | undefined, st: number) => {
+          if (st === 3) return { border: '#10b981', bg: 'rgba(16,185,129,0.12)', text: '#10b981', label: '✓ Bajarildi' };
+          if (st === 4) return { border: '#f43f5e', bg: 'rgba(244,63,94,0.1)', text: '#f43f5e', label: '✕ Bekor' };
+          if (!when) return { border: 'var(--line)', bg: 'var(--bg)', text: 'var(--mute)', label: 'Vaqt yo‘q' };
+          const t = new Date(when).getTime();
+          if (!Number.isFinite(t)) return { border: 'var(--line)', bg: 'var(--bg)', text: 'var(--mute)', label: formatWhen(when) };
+          const diffHrs = (t - Date.now()) / 3600000;
+          const tl = orderTimeLeft(when, st);
+          if (diffHrs < 0) return { border: '#f43f5e', bg: 'rgba(244,63,94,0.14)', text: '#f43f5e', label: `⚠ ${tl.text}` };
+          if (diffHrs <= 24) return { border: '#f59e0b', bg: 'rgba(245,158,11,0.15)', text: '#d97706', label: `⏳ ${tl.text}` };
+          if (diffHrs <= 72) return { border: '#3b82f6', bg: 'rgba(59,130,246,0.12)', text: '#2563eb', label: `🕐 ${tl.text}` };
+          return { border: '#10b981', bg: 'rgba(16,185,129,0.1)', text: '#059669', label: `📅 ${tl.text}` };
+        };
 
         return (
           <>
             <div className="hero">
-              <span>Ochiq buyurtmalar: {openOrds.length} ta</span>
+              <span>Ochiq buyurtmalar: {openOrds.length} ta · Tarix: {closedOrds.length} ta</span>
               <b>{fmt(openOrds.reduce((s, o) => s + orderSum(o), 0))}</b>
               <span>
                 Bugun yetkaziladi: {dueToday} · Kechikkan: {late}
@@ -1433,30 +1560,315 @@ export function ProductsView({
               <button type="button" className={ordSrc === 'a' ? 'p' : ''} onClick={() => setOrdSrc('a')}>Agentdan</button>
             </div>
 
-            <button type="button" className="p w-full mb-2" onClick={openNewOrder}>
-              + Yangi buyurtma
-            </button>
+            <div className="two mb-2">
+              <button type="button" className="p w-full" onClick={openNewOrder}>
+                + Yangi buyurtma
+              </button>
+              <button
+                type="button"
+                className="w-full"
+                style={{
+                  borderColor: 'var(--main)',
+                  color: 'var(--main)',
+                  fontWeight: 700,
+                }}
+                onClick={() => setQuickOrdOpen((v) => !v)}
+              >
+                ⚡ Tezkor buyurtma
+              </button>
+            </div>
 
-            {filtered.length === 0 ? (
-              <div className="empty">Buyurtma yo‘q</div>
-            ) : (
-              filtered.map((o) => (
-                <button
-                  key={`${o.docId}-${o.id}`}
-                  type="button"
-                  className="op"
-                  onClick={() => setOrdDetail({ docId: o.docId, id: String(o.id) })}
+            {quickOrdOpen && (
+              <div className="card2 mb-2.5" style={{ border: '1.5px solid var(--main)', padding: '11px' }}>
+                <div className="flex items-center justify-between mb-2">
+                  <b className="text-[13.5px] v">⚡ Tezkor buyurtma</b>
+                  <button
+                    type="button"
+                    style={{ minHeight: 28, height: 28, padding: '0 8px', fontSize: 12 }}
+                    onClick={() => setQuickOrdOpen(false)}
+                  >
+                    ✕
+                  </button>
+                </div>
+
+                {/* Single framed list of added items */}
+                {qOrdItems.length > 0 && (
+                  <div
+                    className="rounded-xl mb-2 overflow-hidden"
+                    style={{ background: 'var(--bg)', border: '1px solid var(--line)' }}
+                  >
+                    {qOrdItems.map((it, idx) => (
+                      <div
+                        key={idx}
+                        className="flex items-center justify-between gap-2 px-2.5 py-1.5"
+                        style={{ borderBottom: idx < qOrdItems.length - 1 ? '1px solid var(--line)' : 'none' }}
+                      >
+                        <div className="min-w-0">
+                          <b className="block text-[12.5px] truncate">{idx + 1}. {it.n}</b>
+                          <small className="text-[11px]">
+                            {it.q} × {nf(it.price)} {it.price > 0 ? `= ${fmt(r2(it.q * it.price))}` : ''}
+                          </small>
+                        </div>
+                        <button
+                          type="button"
+                          className="trash"
+                          style={{ padding: '0 7px', minHeight: 26, height: 26 }}
+                          onClick={() => setQOrdItems(qOrdItems.filter((_, x) => x !== idx))}
+                        >
+                          🗑
+                        </button>
+                      </div>
+                    ))}
+                    {qOrdTotal > 0 && (
+                      <div
+                        className="flex items-center justify-between px-2.5 py-1.5 text-[12px]"
+                        style={{ background: 'rgba(106,53,232,0.08)', borderTop: '1px solid var(--main)' }}
+                      >
+                        <span className="font-semibold">Jami ({qOrdItems.length} ta)</span>
+                        <b className="v">{fmt(qOrdTotal)}</b>
+                      </div>
+                    )}
+                  </div>
+                )}
+
+                {/* Compact single row: Tovar nomi | Soni | Qiymati */}
+                <div
+                  className="grid gap-1.5 mb-1.5"
+                  style={{ gridTemplateColumns: 'minmax(0,1.6fr) minmax(0,0.62fr) minmax(0,1fr)' }}
                 >
-                  <div className="who">
-                    <b>{o.name} {orderLate(o) ? '⚠️' : ''}</b>
-                    <small>{formatWhen(o.when)} · {ORDER_STATUS[Number(o.st ?? 0)]}</small>
-                  </div>
-                  <div className="r">
-                    <b>{fmt(orderSum(o))}</b>
-                  </div>
-                </button>
-              ))
+                  <input
+                    autoFocus
+                    placeholder="Tovar nomi"
+                    value={qOrdName}
+                    onChange={(e) => setQOrdName(e.target.value)}
+                    style={{ minWidth: 0, minHeight: 36, marginBottom: 0, fontSize: 12.5, padding: '6px 8px' }}
+                  />
+                  <input
+                    type="text"
+                    inputMode="decimal"
+                    placeholder="Soni"
+                    value={qOrdQty}
+                    onChange={(e) => setQOrdQty(e.target.value)}
+                    style={{ minWidth: 0, minHeight: 36, marginBottom: 0, fontSize: 12.5, padding: '6px 8px' }}
+                  />
+                  <input
+                    type="text"
+                    inputMode="decimal"
+                    placeholder="Qiymati"
+                    value={qOrdPrice}
+                    onChange={(e) => setQOrdPrice(e.target.value)}
+                    style={{ minWidth: 0, minHeight: 36, marginBottom: 0, fontSize: 12.5, padding: '6px 8px' }}
+                  />
+                </div>
+                <input
+                  placeholder="Izoh (rang, razmer, mijoz...)"
+                  value={qOrdNote}
+                  onChange={(e) => setQOrdNote(e.target.value)}
+                  style={{ minHeight: 34, marginBottom: 8, fontSize: 12, padding: '5px 8px' }}
+                />
+                <div className="two" style={{ gap: 8 }}>
+                  <button
+                    type="button"
+                    style={{ minHeight: 38, fontSize: 13, fontWeight: 700 }}
+                    onClick={() => addQuickOrderItem()}
+                  >
+                    + Qo‘shish
+                  </button>
+                  <button
+                    type="button"
+                    className="p"
+                    style={{ minHeight: 38, fontSize: 13, fontWeight: 700 }}
+                    disabled={busy}
+                    onClick={() => void saveQuickOrder()}
+                  >
+                    Saqlash
+                  </button>
+                </div>
+              </div>
             )}
+
+            {/* ACTIVE ORDERS — sorted by remaining hours inside ONE framed list */}
+            <div className="flex items-center justify-between px-0.5 mb-1 mt-1">
+              <b className="text-[13px]">Faol buyurtmalar ({activeList.length})</b>
+              <small className="text-[10.5px]">Muddat bo‘yicha tartiblangan</small>
+            </div>
+            {activeList.length === 0 ? (
+              <div className="empty mb-3">Faol buyurtma yo‘q</div>
+            ) : (
+              <div
+                className="rounded-2xl overflow-hidden mb-3"
+                style={{ background: 'var(--card)', border: '1.5px solid var(--line)' }}
+              >
+                {activeList.map((o, idx) => {
+                  const st = Number(o.st ?? 0);
+                  const badge = deadlineBadgeStyle(o.when, st);
+                  const sumVal = orderSum(o);
+                  return (
+                    <div
+                      key={`${o.docId}-${o.id}`}
+                      className="flex items-center gap-2 px-2.5 py-2.5"
+                      style={{
+                        borderBottom: idx < activeList.length - 1 ? '1px solid var(--line)' : 'none',
+                        borderLeft: `3.5px solid ${badge.border}`,
+                      }}
+                    >
+                      <button
+                        type="button"
+                        className="bare flex-1 min-w-0 text-left flex items-center justify-between gap-2"
+                        onClick={() => setOrdDetail({ docId: o.docId, id: String(o.id) })}
+                      >
+                        <div className="min-w-0 flex-1">
+                          <div className="flex items-center gap-1.5 min-w-0">
+                            <b className="truncate text-[13.5px]">{o.name}</b>
+                            <span
+                              className="shrink-0 text-[10px] font-bold px-1.5 py-0.5 rounded-md"
+                              style={{ background: badge.bg, color: badge.text }}
+                            >
+                              {badge.label}
+                            </span>
+                          </div>
+                          {o.note && (
+                            <small className="block truncate mt-0.5" style={{ color: 'var(--ink)', opacity: 0.72, fontSize: 11 }}>
+                              {o.note}
+                            </small>
+                          )}
+                          {o.when && (
+                            <small className="block mt-0.5 text-[10.5px] text-[var(--mute)]">
+                              Topshirish: {formatWhen(o.when)}
+                            </small>
+                          )}
+                        </div>
+                        <div className="shrink-0 text-right pr-0.5">
+                          <b className="text-[13px] block">
+                            {sumVal > 0 ? fmt(sumVal) : `${(o.items || []).reduce((s, x) => s + Number(x.q || 0), 0)} ta`}
+                          </b>
+                          <small className="block text-[10px] text-[var(--mute)]">{ORDER_STATUS[st] || 'Yangi'}</small>
+                        </div>
+                      </button>
+                      <div className="flex items-center gap-1 shrink-0">
+                        <button
+                          type="button"
+                          title="Bajarildi — tarixga tushirish"
+                          aria-label="Buyurtmani bajarildi deb belgilash"
+                          disabled={busy}
+                          onClick={() => void updateOrderStatus(o.docId, String(o.id), 3)}
+                          style={{
+                            width: 32,
+                            height: 32,
+                            minHeight: 32,
+                            padding: 0,
+                            borderRadius: 9,
+                            background: 'rgba(16,185,129,0.14)',
+                            border: '1px solid #10b981',
+                            color: '#10b981',
+                            fontWeight: 800,
+                            fontSize: 14,
+                          }}
+                        >
+                          ✓
+                        </button>
+                        <button
+                          type="button"
+                          title="Bekor qilish — tarixga tushirish"
+                          aria-label="Buyurtmani bekor qilish"
+                          disabled={busy}
+                          onClick={() => void updateOrderStatus(o.docId, String(o.id), 4)}
+                          style={{
+                            width: 32,
+                            height: 32,
+                            minHeight: 32,
+                            padding: 0,
+                            borderRadius: 9,
+                            background: 'rgba(244,63,94,0.12)',
+                            border: '1px solid #f43f5e',
+                            color: '#f43f5e',
+                            fontWeight: 800,
+                            fontSize: 13,
+                          }}
+                        >
+                          ✕
+                        </button>
+                      </div>
+                    </div>
+                  );
+                })}
+              </div>
+            )}
+
+            {/* TARIX SECTION BELOW (completed & cancelled orders) */}
+            <div
+              className="rounded-2xl overflow-hidden mb-2"
+              style={{ background: 'var(--card)', border: '1.5px solid var(--line)' }}
+            >
+              <button
+                type="button"
+                className="bare w-full flex items-center justify-between px-3 py-2.5 text-left"
+                style={{ background: 'rgba(106,53,232,0.06)' }}
+                onClick={() => setOrdHistOpen((v) => !v)}
+              >
+                <b className="text-[13px]">🕘 Buyurtmalar tarixi ({historyList.length})</b>
+                <small className="font-semibold v">{ordHistOpen ? 'Yopish ▲' : 'Ochish ▾'}</small>
+              </button>
+              {ordHistOpen && (
+                historyList.length === 0 ? (
+                  <small className="block px-3 py-3 text-center text-[var(--mute)]">
+                    Bajarilgan yoki bekor qilingan buyurtmalar shu yerga tushadi.
+                  </small>
+                ) : (
+                  <div>
+                    {historyList.map((o, idx) => {
+                      const st = Number(o.st ?? 3);
+                      const isDone = st === 3;
+                      const sumVal = orderSum(o);
+                      return (
+                        <div
+                          key={`${o.docId}-${o.id}`}
+                          className="flex items-center gap-2 px-3 py-2"
+                          style={{
+                            borderTop: idx === 0 ? '1px solid var(--line)' : 'none',
+                            borderBottom: idx < historyList.length - 1 ? '1px solid var(--line)' : 'none',
+                            opacity: isDone ? 0.92 : 0.78,
+                          }}
+                        >
+                          <button
+                            type="button"
+                            className="bare flex-1 min-w-0 text-left flex items-center justify-between gap-2"
+                            onClick={() => setOrdDetail({ docId: o.docId, id: String(o.id) })}
+                          >
+                            <div className="min-w-0">
+                              <b className="block truncate text-[13px]">{o.name}</b>
+                              <small className="block text-[10.5px]" style={{ color: isDone ? '#10b981' : '#f43f5e' }}>
+                                {isDone ? '✓ Bajarildi' : '✕ Bekor qilingan'}
+                                {o.when ? ` · ${formatWhen(o.when)}` : ''}
+                              </small>
+                            </div>
+                            <b className="text-[12.5px] shrink-0">
+                              {sumVal > 0 ? fmt(sumVal) : `${(o.items || []).reduce((s, x) => s + Number(x.q || 0), 0)} ta`}
+                            </b>
+                          </button>
+                          <button
+                            type="button"
+                            title="Faolga qaytarish"
+                            aria-label="Buyurtmani qaytarish"
+                            disabled={busy}
+                            onClick={() => void updateOrderStatus(o.docId, String(o.id), 0)}
+                            style={{
+                              height: 28,
+                              minHeight: 28,
+                              padding: '0 8px',
+                              fontSize: 11,
+                              borderRadius: 8,
+                            }}
+                          >
+                            ↩
+                          </button>
+                        </div>
+                      );
+                    })}
+                  </div>
+                )
+              )}
+            </div>
           </>
         );
       })()}

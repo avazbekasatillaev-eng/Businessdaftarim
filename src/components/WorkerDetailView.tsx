@@ -32,6 +32,7 @@ import type { DaftarRecord } from '../lib/types';
 interface WorkerDetailViewProps {
   workspaceId: string;
   worker: DaftarRecord;
+  allRecords?: DaftarRecord[];
   isOwner?: boolean;
   businessName?: string;
   onSaveRecord?: (id: string, payload: Record<string, unknown>) => Promise<void>;
@@ -41,9 +42,13 @@ interface WorkerDetailViewProps {
 
 const WORK_SAMPLES = ['Raspa', 'Chiska', 'Dazmol upakovka', 'Averlo', 'Chok'];
 
+const normalizeWorkerCode = (raw: string) =>
+  raw.trim().toUpperCase().replace(/[^A-Z0-9]/g, '');
+
 export function WorkerDetailView({
   workspaceId,
   worker,
+  allRecords,
   isOwner = true,
   businessName = '',
   onSaveRecord,
@@ -91,6 +96,10 @@ export function WorkerDetailView({
   const [edN, setEdN] = useState(worker.n || '');
   const [edPh, setEdPh] = useState(worker.ph || '');
   const [edTg, setEdTg] = useState(worker.tg || '');
+  const [edBd, setEdBd] = useState(worker.bd || '');
+  const [edPas, setEdPas] = useState(worker.pas || '');
+  const [edAdr, setEdAdr] = useState(worker.adr || '');
+  const [edInfo, setEdInfo] = useState(worker.info || '');
   const [edCode, setEdCode] = useState(worker.code || '');
 
   // Inline access code editing
@@ -101,6 +110,13 @@ export function WorkerDetailView({
   const [busy, setBusy] = useState(false);
   const [permOpen, setPermOpen] = useState(false);
   const [permDraft, setPermDraft] = useState<Record<AllPermKey, boolean>>(() => getWorkerPerms(worker));
+
+  // Edit any worker transaction
+  const [editOpIdx, setEditOpIdx] = useState<number | null>(null);
+  const [editOpAmt, setEditOpAmt] = useState('');
+  const [editOpNote, setEditOpNote] = useState('');
+  const [editOpDate, setEditOpDate] = useState('');
+  const [editOpMethod, setEditOpMethod] = useState('Naqd');
 
   const ops = useMemo(() => getOps(worker), [worker]);
   const balance = bal(worker, cur);
@@ -127,16 +143,51 @@ export function WorkerDetailView({
 
   const cleanCode = String(worker.code || '').trim().toUpperCase();
 
+  const saveWorkerDoc = async (nextPayload: Record<string, unknown>) => {
+    const safe = {
+      ...nextPayload,
+      k: typeof nextPayload.k === 'string' && nextPayload.k ? nextPayload.k : worker.k || 'x',
+      ops: Array.isArray(nextPayload.ops)
+        ? (nextPayload.ops as Record<string, unknown>[])
+        : (worker.ops as Record<string, unknown>[]),
+    };
+    if (onSaveRecord) {
+      await onSaveRecord(worker.id, safe);
+    } else {
+      await saveRecord(workspaceId, worker.id, safe);
+    }
+  };
+
+  const findCodeOwner = (rawCode: string): DaftarRecord | undefined => {
+    const norm = normalizeWorkerCode(rawCode);
+    if (norm.length < 4) return undefined;
+    const pool = allRecords && allRecords.length > 0 ? allRecords : [worker];
+    return pool.find(
+      (r) =>
+        r.k === 'x' &&
+        r.id !== worker.id &&
+        normalizeWorkerCode(String(r.code || '')) === norm,
+    );
+  };
+
+  const edCodeConflict = findCodeOwner(edCode);
+  const draftCodeConflict = findCodeOwner(codeDraft);
+
   async function updateWorkerCode(rawNext: string) {
-    const nextCode = rawNext.trim().toUpperCase().replace(/[^A-Z0-9]/g, '');
+    const nextCode = normalizeWorkerCode(rawNext);
     if (nextCode.length < 4) {
       onNotify('Kod kamida 4 ta harf/raqam bo‘lsin.');
+      return;
+    }
+    const existingOwner = findCodeOwner(nextCode);
+    if (existingOwner) {
+      onNotify(`Bu kod allaqachon «${existingOwner.n || 'Xodim'}» ga biriktirilgan. Boshqa kod kiriting.`);
       return;
     }
     const oldCode = cleanCode;
     setBusy(true);
     try {
-      await saveRecord(workspaceId, worker.id, {
+      await saveWorkerDoc({
         ...worker,
         code: nextCode,
         at: Date.now(),
@@ -159,16 +210,11 @@ export function WorkerDetailView({
   async function persistOps(nextOps: RawOp[], msg?: string) {
     setBusy(true);
     try {
-      const nextPayload = {
+      await saveWorkerDoc({
         ...worker,
         ops: nextOps as unknown as Record<string, unknown>[],
         at: Date.now(),
-      };
-      if (onSaveRecord) {
-        await onSaveRecord(worker.id, nextPayload);
-      } else {
-        await saveRecord(workspaceId, worker.id, nextPayload);
-      }
+      });
       if (msg) onNotify(msg);
       return true;
     } catch (err) {
@@ -183,8 +229,8 @@ export function WorkerDetailView({
     const file = e.target.files?.[0];
     if (!file) return;
     try {
-      const dataUrl = await compressImageToDataUrl(file, 240, 0.78, 160000);
-      await saveRecord(workspaceId, worker.id, { ...worker, img: dataUrl, at: Date.now() });
+      const dataUrl = await compressImageToDataUrl(file, 360, 0.82, 180000);
+      await saveWorkerDoc({ ...worker, img: dataUrl, at: Date.now() });
       onNotify('Rasm saqlandi.');
     } catch (err) {
       onNotify(err instanceof Error ? err.message : 'Rasm yuklanmadi.');
@@ -270,6 +316,119 @@ export function WorkerDetailView({
     }
     await persistOps(ops.filter((_, j) => j !== idx), 'O‘chirildi.');
     setConfirmKey('');
+  }
+
+  const openEditOp = (idx: number) => {
+    const o = ops[idx];
+    if (!o) return;
+    setEditOpIdx(idx);
+    setEditOpAmt(String(Math.abs(Number(o.a ?? 0))));
+    setEditOpNote(String(o.c || ''));
+    setEditOpDate(isoFromOp(o.d));
+    setEditOpMethod(String(o.m || 'Naqd'));
+  };
+
+  async function handleSaveOpEdit() {
+    if (editOpIdx === null || !ops[editOpIdx]) return;
+    const orig = ops[editOpIdx];
+    const amt = num(editOpAmt);
+    if (!(amt > 0)) {
+      onNotify('Summani kiriting.');
+      return;
+    }
+    const isPos = Number(orig.a ?? 0) >= 0;
+    const dateStr = editOpDate
+      ? `${editOpDate.slice(0, 10).split('-').reverse().join('.')}, ${editOpDate.slice(11, 16) || '12:00'}`
+      : orig.d || stampRu();
+    const next = ops.map((x, j) =>
+      j === editOpIdx
+        ? {
+            ...x,
+            a: isPos ? amt : -amt,
+            c: editOpNote.trim(),
+            m: editOpMethod || x.m || 'Naqd',
+            d: dateStr,
+          }
+        : x,
+    );
+    await persistOps(next, 'Yozuv tahrirlandi.');
+    setEditOpIdx(null);
+  }
+
+  // ---- SUB-VIEW: Edit any worker transaction ----
+  if (isOwner && editOpIdx !== null && ops[editOpIdx]) {
+    const orig = ops[editOpIdx];
+    const origLabel = orig.av
+      ? 'Avans'
+      : orig.avq
+        ? 'Avans qoplandi'
+        : orig.fp
+          ? 'Jarima to‘lovi'
+          : orig.fine
+            ? 'Jarima'
+            : Number(orig.a ?? 0) >= 0
+              ? 'Ishlab topilgan'
+              : 'To‘lov';
+    return (
+      <div>
+        <div className="top">
+          <button type="button" onClick={() => setEditOpIdx(null)}>← Orqaga</button>
+          <h1>Yozuvni tahrirlash</h1>
+          <span className="w-[38px]" />
+        </div>
+        <div className="card2">
+          <small className="block mb-2 v font-semibold">{origLabel} · {cu(orig)}</small>
+          <label>
+            Summa ({cu(orig)})
+            <input
+              type="text"
+              inputMode="decimal"
+              value={editOpAmt}
+              onChange={(e) => setEditOpAmt(e.target.value)}
+            />
+          </label>
+          <label>
+            Izoh
+            <input value={editOpNote} onChange={(e) => setEditOpNote(e.target.value)} />
+          </label>
+          <label>
+            To‘lov usuli
+            <select value={editOpMethod} onChange={(e) => setEditOpMethod(e.target.value)}>
+              <option value="Naqd">Naqd</option>
+              <option value="Karta">Karta</option>
+              <option value="O‘tkazma">O‘tkazma</option>
+            </select>
+          </label>
+          <label>
+            Sana va vaqt
+            <input
+              type="datetime-local"
+              value={editOpDate}
+              onChange={(e) => setEditOpDate(e.target.value)}
+            />
+          </label>
+          <div className="two mt-2">
+            <button type="button" onClick={() => setEditOpIdx(null)}>Bekor</button>
+            <button type="button" className="p" disabled={busy} onClick={() => void handleSaveOpEdit()}>
+              Saqlash
+            </button>
+          </div>
+          <button
+            type="button"
+            className="trash w-full mt-2"
+            style={{ padding: 10 }}
+            disabled={busy}
+            onClick={async () => {
+              const idx = editOpIdx;
+              await handleDeleteOp(idx);
+              if (confirmKey === `rm-${idx}`) setEditOpIdx(null);
+            }}
+          >
+            {confirmKey === `rm-${editOpIdx}` ? 'Rostdan ham o‘chirilsin?' : '🗑 Yozuvni o‘chirish'}
+          </button>
+        </div>
+      </div>
+    );
   }
 
   // ---- SUB-VIEW: Jarima · {name} (Screenshot 9) ----
@@ -373,6 +532,16 @@ export function WorkerDetailView({
                   </small>
                 </span>
               </div>
+              {isOwner && (
+                <button
+                  type="button"
+                  style={{ flex: 'none', padding: '0 9px', minHeight: 38, fontSize: 13 }}
+                  aria-label="Tahrirlash"
+                  onClick={() => openEditOp(i)}
+                >
+                  ✏️
+                </button>
+              )}
               <button type="button" className="trash" onClick={() => void handleDeleteOp(i)}>
                 {confirmKey === `rm-${i}` ? 'Ha?' : '🗑'}
               </button>
@@ -564,6 +733,16 @@ export function WorkerDetailView({
                   <b className="g">+{fmt(Number(o.a ?? 0), cur)}</b>
                 </span>
               </div>
+              {isOwner && (
+                <button
+                  type="button"
+                  style={{ flex: 'none', padding: '0 9px', minHeight: 38, fontSize: 13 }}
+                  aria-label="Tahrirlash"
+                  onClick={() => openEditOp(i)}
+                >
+                  ✏️
+                </button>
+              )}
               <button type="button" className="trash" onClick={() => void handleDeleteOp(i)}>
                 {confirmKey === `rm-${i}` ? 'Ha?' : '🗑'}
               </button>
@@ -574,60 +753,146 @@ export function WorkerDetailView({
     );
   }
 
-  // ---- SUB-VIEW: Edit worker ----
+  // ---- SUB-VIEW: Edit worker (full personal profile matching customer/person records) ----
   if (subView === 'edit') {
     return (
       <div>
-        <button type="button" onClick={() => setSubView('main')}>
-          ← Orqaga
-        </button>
-        <h2>Tahrirlash</h2>
-        <label>
-          Ism
-          <input value={edN} onChange={(e) => setEdN(e.target.value)} />
-        </label>
-        <label>
-          Telefon raqam
-          <input type="tel" value={edPh} onChange={(e) => setEdPh(e.target.value)} />
-        </label>
-        <label>
-          Telegram niki
-          <input placeholder="@username" value={edTg} onChange={(e) => setEdTg(e.target.value)} />
-        </label>
-        <label>
-          Xodim kirish kodi
-          <input value={edCode} onChange={(e) => setEdCode(e.target.value)} />
-        </label>
+        <div className="top">
+          <button type="button" onClick={() => setSubView('main')}>
+            ← Orqaga
+          </button>
+          <h1>Tahrirlash</h1>
+          <span className="w-[38px]" />
+        </div>
+
+        <div className="flex flex-col items-center my-3">
+          <label className="relative cursor-pointer" style={{ width: 108, height: 108 }}>
+            {worker.img && worker.img.startsWith('data:image/') ? (
+              <img
+                src={worker.img}
+                alt=""
+                className="w-full h-full rounded-full object-cover border-2 border-[var(--main)]"
+              />
+            ) : (
+              <div
+                className="w-full h-full rounded-full flex items-center justify-center font-extrabold text-[40px] text-white border-2 border-[var(--main)]"
+                style={{ background: 'linear-gradient(135deg, #6a35e8, #2f6fe0)' }}
+              >
+                {(edN || worker.n || 'X')[0]?.toUpperCase()}
+              </div>
+            )}
+            <span
+              className="absolute bottom-0 right-0 w-9 h-9 rounded-full flex items-center justify-center text-[16px] shadow-md"
+              style={{ background: 'var(--main)', color: '#fff', border: '2px solid var(--card)' }}
+            >
+              📷
+            </span>
+            <input type="file" accept="image/*" hidden onChange={(e) => void handleAvatar(e)} />
+          </label>
+          <small className="mt-1.5">Rasmni o‘zgartirish uchun bosing</small>
+        </div>
+
+        <div className="card2 space-y-1">
+          <label>
+            To‘liq ism
+            <input value={edN} onChange={(e) => setEdN(e.target.value)} placeholder="Ism familiya" />
+          </label>
+          <label>
+            Telefon raqam
+            <input type="tel" value={edPh} onChange={(e) => setEdPh(e.target.value)} placeholder="+998..." />
+          </label>
+          <label>
+            Telegram niki
+            <input placeholder="@username" value={edTg} onChange={(e) => setEdTg(e.target.value)} />
+          </label>
+          <label>
+            Tug‘ilgan kuni
+            <input type="date" value={edBd} onChange={(e) => setEdBd(e.target.value)} />
+          </label>
+          <label>
+            Pasport / ID raqami
+            <input placeholder="AA 1234567" value={edPas} onChange={(e) => setEdPas(e.target.value)} />
+          </label>
+          <label>
+            Yashash manzili
+            <input placeholder="Shahar, tuman, ko‘cha..." value={edAdr} onChange={(e) => setEdAdr(e.target.value)} />
+          </label>
+          <label>
+            Shaxsiy ma’lumot / lavozim / izoh
+            <textarea
+              rows={3}
+              placeholder="Lavozimi, staji, oilaviy ahvoli yoki qo‘shimcha ma’lumot..."
+              value={edInfo}
+              onChange={(e) => setEdInfo(e.target.value)}
+            />
+          </label>
+          <label>
+            Xodim kirish kodi
+            <input
+              value={edCode}
+              onChange={(e) => setEdCode(e.target.value.toUpperCase())}
+              style={{
+                textTransform: 'uppercase',
+                letterSpacing: '0.06em',
+                borderColor: edCodeConflict ? 'var(--debt)' : undefined,
+              }}
+            />
+            {edCodeConflict && (
+              <small className="block mt-1 font-semibold" style={{ color: 'var(--debt)' }}>
+                ⚠️ Bu kod allaqachon «{edCodeConflict.n || 'Xodim'}» ga biriktirilgan! Boshqa kod yozing.
+              </small>
+            )}
+          </label>
+        </div>
+
         <button
           type="button"
-          className="p w-full mb-2"
-          disabled={busy}
+          className="p w-full mb-2 mt-2"
+          disabled={busy || Boolean(edCodeConflict)}
           onClick={async () => {
             if (!edN.trim()) return onNotify('Ismni yozing.');
             const oldCode = cleanCode;
-            const nextCode = edCode.trim().toUpperCase().replace(/[^A-Z0-9]/g, '');
-            await saveRecord(workspaceId, worker.id, {
-              ...worker,
-              n: edN.trim(),
-              ph: edPh.trim(),
-              tg: nick(edTg),
-              code: nextCode || oldCode,
-              at: Date.now(),
-            });
-            if (businessName && (nextCode || oldCode)) {
-              if (oldCode && nextCode && oldCode !== nextCode) {
-                void removeWorkerAccess(businessName, oldCode);
-              }
-              void registerWorkerAccess(
-                workspaceId,
-                businessName,
-                worker.id,
-                edN.trim(),
-                nextCode || oldCode,
-              );
+            const nextCode = normalizeWorkerCode(edCode);
+            if (nextCode && nextCode.length < 4) {
+              return onNotify('Kod kamida 4 ta harf/raqam bo‘lsin.');
             }
-            setSubView('main');
-            onNotify('Saqlandi.');
+            const conflict = nextCode ? findCodeOwner(nextCode) : undefined;
+            if (conflict) {
+              return onNotify(`Bu kod allaqachon «${conflict.n || 'Xodim'}» ga biriktirilgan. Boshqa kod kiriting.`);
+            }
+            setBusy(true);
+            try {
+              await saveWorkerDoc({
+                ...worker,
+                n: edN.trim(),
+                ph: edPh.trim(),
+                tg: nick(edTg),
+                bd: edBd.trim(),
+                pas: edPas.trim(),
+                adr: edAdr.trim(),
+                info: edInfo.trim(),
+                code: nextCode || oldCode,
+                at: Date.now(),
+              });
+              if (businessName && (nextCode || oldCode)) {
+                if (oldCode && nextCode && oldCode !== nextCode) {
+                  void removeWorkerAccess(businessName, oldCode);
+                }
+                void registerWorkerAccess(
+                  workspaceId,
+                  businessName,
+                  worker.id,
+                  edN.trim(),
+                  nextCode || oldCode,
+                );
+              }
+              setSubView('main');
+              onNotify('Saqlandi.');
+            } catch (err) {
+              onNotify(err instanceof Error ? err.message : 'Saqlanmadi.');
+            } finally {
+              setBusy(false);
+            }
           }}
         >
           Saqlash
@@ -806,9 +1071,19 @@ export function WorkerDetailView({
                 </span>
               </div>
               {isOwner && (
-                <button type="button" className="trash" onClick={() => void handleDeleteOp(i)}>
-                  {confirmKey === `rm-${i}` ? 'Ha?' : '🗑'}
-                </button>
+                <>
+                  <button
+                    type="button"
+                    style={{ flex: 'none', padding: '0 9px', minHeight: 38, fontSize: 13 }}
+                    aria-label="Tahrirlash"
+                    onClick={() => openEditOp(i)}
+                  >
+                    ✏️
+                  </button>
+                  <button type="button" className="trash" onClick={() => void handleDeleteOp(i)}>
+                    {confirmKey === `rm-${i}` ? 'Ha?' : '🗑'}
+                  </button>
+                </>
               )}
             </div>
           ))
@@ -862,6 +1137,10 @@ export function WorkerDetailView({
               setEdN(worker.n || '');
               setEdPh(worker.ph || '');
               setEdTg(worker.tg || '');
+              setEdBd(worker.bd || '');
+              setEdPas(worker.pas || '');
+              setEdAdr(worker.adr || '');
+              setEdInfo(worker.info || '');
               setEdCode(worker.code || '');
               setSubView('edit');
             }}
@@ -875,27 +1154,107 @@ export function WorkerDetailView({
         </div>
       )}
 
-      {/* Compact horizontal profile card */}
-      <div className="prof">
-        <label className="pic">
+      {/* Prominent worker profile card with portrait photo */}
+      <div
+        className="card2 flex items-center gap-3"
+        style={{ padding: isOwner ? '12px 14px' : '10px 12px' }}
+      >
+        <label
+          className="relative cursor-pointer shrink-0"
+          style={{ width: isOwner ? 84 : 62, height: isOwner ? 84 : 62 }}
+        >
           {worker.img && worker.img.startsWith('data:image/') ? (
-            <img src={worker.img} alt="" className="av" />
+            <img
+              src={worker.img}
+              alt=""
+              className="w-full h-full rounded-full object-cover"
+              style={{ border: '2.5px solid var(--main)' }}
+            />
           ) : (
-            <i className="av">{(worker.n || 'X')[0]?.toUpperCase()}</i>
+            <i
+              className="w-full h-full rounded-full flex items-center justify-center font-extrabold not-italic text-white"
+              style={{
+                fontSize: isOwner ? 32 : 24,
+                background: 'linear-gradient(135deg, #6a35e8, #2f6fe0)',
+                border: '2.5px solid var(--main)',
+              }}
+            >
+              {(worker.n || 'X')[0]?.toUpperCase()}
+            </i>
           )}
-          <span>📷</span>
+          <span
+            className="absolute bottom-0 right-0 w-6 h-6 rounded-full flex items-center justify-center text-[11px] shadow"
+            style={{ background: 'var(--main)', color: '#fff', border: '2px solid var(--card)' }}
+          >
+            📷
+          </span>
           <input type="file" accept="image/*" hidden onChange={(e) => void handleAvatar(e)} />
         </label>
-        <div className="min-w-0">
-          <h1>{worker.n}</h1>
-          <small>
-            {worker.ph ? `${worker.ph} ` : ''}· Oxirgi yozuv:{' '}
-            {lastOp?.d ? dmy(lastOp.d).split(',')[0] : '—'}
+        <div className="min-w-0 flex-1">
+          <h1 className="m-0 text-[18px] leading-tight truncate">{worker.n}</h1>
+          {worker.ph && <small className="block mt-0.5">{worker.ph}</small>}
+          {worker.info && <small className="block mt-0.5 v truncate">{worker.info}</small>}
+          <small className="block mt-0.5">
+            Oxirgi yozuv: {lastOp?.d ? dmy(lastOp.d).split(',')[0] : '—'}
           </small>
         </div>
       </div>
 
-      {/* Access code card with owner-only Permissions button & copy link */}
+      {/* Compact Personal Dashboard KPI strip (immediately visible for workers) */}
+      {!isOwner && (
+        <div className="mb-2 space-y-1.5">
+          <div className="grid grid-cols-3 gap-1.5">
+            <button
+              type="button"
+              className="bare rounded-xl px-2 py-2 text-left"
+              style={{ background: 'var(--card)', border: '1px solid rgba(244,63,94,0.35)' }}
+              onClick={() => setSubView('fines')}
+            >
+              <small className="block text-[10px] text-[var(--mute)] truncate">Jarima ›</small>
+              <b className="block text-[12.5px] d truncate mt-0.5">{nf(monthFines)}</b>
+            </button>
+            <button
+              type="button"
+              className="bare rounded-xl px-2 py-2 text-left"
+              style={{ background: 'var(--card)', border: '1px solid rgba(16,185,129,0.4)' }}
+              onClick={() => setSubView('calendar')}
+            >
+              <small className="block text-[10px] text-[var(--mute)] truncate">Ishlab topilgan ›</small>
+              <b className="block text-[12.5px] g truncate mt-0.5">{nf(totalEarned)}</b>
+            </button>
+            <button
+              type="button"
+              className="bare rounded-xl px-2 py-2 text-left"
+              style={{ background: 'var(--card)', border: '1px solid var(--line)' }}
+              onClick={() => setSubView('pay')}
+            >
+              <small className="block text-[10px] text-[var(--mute)] truncate">To‘lov ›</small>
+              <b className="block text-[12.5px] truncate mt-0.5">{nf(totalPaid)}</b>
+            </button>
+          </div>
+          <div className="grid grid-cols-2 gap-1.5">
+            <div
+              className="rounded-xl px-2.5 py-2 flex items-center justify-between gap-1"
+              style={{ background: 'rgba(106,53,232,0.08)', border: '1px solid var(--main)' }}
+            >
+              <small className="text-[10.5px] font-semibold">Olishi kerak</small>
+              <b className={`text-[13.5px] ${balance < 0 ? 'd' : 'g'}`}>{fmt(balance, cur)}</b>
+            </div>
+            <button
+              type="button"
+              className="bare rounded-xl px-2.5 py-2 flex items-center justify-between gap-1"
+              style={{ background: 'var(--card)', border: '1px solid var(--line)' }}
+              onClick={() => setSubView('adv')}
+            >
+              <small className="text-[10.5px] text-[var(--mute)]">Avans ›</small>
+              <b className="text-[13px] d">{fmt(advDue)}</b>
+            </button>
+          </div>
+        </div>
+      )}
+
+      {/* Access code card — full box for owner, compact collapsible for worker */}
+      {isOwner ? (
       <div className="card2">
         <div className="flex items-center justify-between gap-2 mb-1">
           <b>Xodim kirish kodi</b>
@@ -965,7 +1324,7 @@ export function WorkerDetailView({
                   type="button"
                   style={{ flex: 'none', padding: '5px 9px', minHeight: 30, fontSize: 11.5 }}
                   disabled={busy}
-                  onClick={() => void updateWorkerCode(generateWorkerCode([worker]))}
+                  onClick={() => void updateWorkerCode(generateWorkerCode(allRecords && allRecords.length > 0 ? allRecords : [worker]))}
                 >
                   ↻ Yangi kod
                 </button>
@@ -994,22 +1353,34 @@ export function WorkerDetailView({
         </div>
 
         {isOwner && codeEditOpen && (
-          <div className="flex gap-1.5 mt-2">
-            <input
-              placeholder="Yangi kod (kamida 4 belgi)"
-              value={codeDraft}
-              onChange={(e) => setCodeDraft(e.target.value.toUpperCase())}
-              style={{ marginBottom: 0, textTransform: 'uppercase', letterSpacing: '0.06em' }}
-            />
-            <button
-              type="button"
-              className="p shrink-0"
-              style={{ flex: 'none', minHeight: 38, padding: '0 12px' }}
-              disabled={busy}
-              onClick={() => void updateWorkerCode(codeDraft)}
-            >
-              Saqlash
-            </button>
+          <div className="mt-2">
+            <div className="flex gap-1.5">
+              <input
+                placeholder="Yangi kod (kamida 4 belgi)"
+                value={codeDraft}
+                onChange={(e) => setCodeDraft(e.target.value.toUpperCase())}
+                style={{
+                  marginBottom: 0,
+                  textTransform: 'uppercase',
+                  letterSpacing: '0.06em',
+                  borderColor: draftCodeConflict ? 'var(--debt)' : undefined,
+                }}
+              />
+              <button
+                type="button"
+                className="p shrink-0"
+                style={{ flex: 'none', minHeight: 38, padding: '0 12px' }}
+                disabled={busy || Boolean(draftCodeConflict)}
+                onClick={() => void updateWorkerCode(codeDraft)}
+              >
+                Saqlash
+              </button>
+            </div>
+            {draftCodeConflict && (
+              <small className="block mt-1 font-semibold" style={{ color: 'var(--debt)' }}>
+                ⚠️ Bu kod allaqachon «{draftCodeConflict.n || 'Xodim'}» ga biriktirilgan! Boshqa kod tanlang.
+              </small>
+            )}
           </div>
         )}
 
@@ -1127,7 +1498,7 @@ export function WorkerDetailView({
                 onClick={async () => {
                   setBusy(true);
                   try {
-                    await saveRecord(workspaceId, worker.id, {
+                    await saveWorkerDoc({
                       ...worker,
                       off: { ...(worker.off || {}), perms: permDraft },
                       at: Date.now(),
@@ -1147,6 +1518,35 @@ export function WorkerDetailView({
           </div>
         )}
       </div>
+      ) : (
+        <details className="card2 mb-1.5" style={{ padding: '8px 11px' }}>
+          <summary className="cursor-pointer flex items-center justify-between text-[12.5px] font-semibold">
+            <span>🔑 Kirish kodim</span>
+            <span className="font-mono v font-extrabold">{cleanCode || '—'}</span>
+          </summary>
+          <div className="flex items-center justify-between gap-2 pt-2">
+            <small>Qayta kirish uchun Business nomi va ushbu kodni kiriting.</small>
+            {cleanCode && (
+              <button
+                type="button"
+                style={{ flex: 'none', padding: '4px 9px', minHeight: 28, fontSize: 11.5 }}
+                onClick={() => {
+                  if (navigator.clipboard?.writeText) {
+                    void navigator.clipboard.writeText(cleanCode).then(
+                      () => onNotify('Kod nusxalandi'),
+                      () => onNotify('Nusxalab bo‘lmadi'),
+                    );
+                  } else {
+                    onNotify(cleanCode);
+                  }
+                }}
+              >
+                Nusxa
+              </button>
+            )}
+          </div>
+        </details>
+      )}
 
       {/* Bajarilgan ish card (available to both owner and worker personal cabinet) */}
       <div className="card2">
@@ -1232,9 +1632,15 @@ export function WorkerDetailView({
         <summary className="cursor-pointer font-semibold text-[13px]">
           🪪 Shaxsiy ma’lumot va hujjatlar ({(worker.files || []).length})
         </summary>
-        <small className="mt-1">
-          {worker.adr || worker.info || 'Ma’lumot kiritilmagan. «Tahrirlash» orqali qo‘shing.'}
-        </small>
+        <div className="mt-1.5 space-y-1 text-[12.5px]">
+          {worker.bd && <div><small>Tug‘ilgan kuni: </small><b>{worker.bd.split('-').reverse().join('.')}</b></div>}
+          {worker.pas && <div><small>Pasport / ID: </small><b>{worker.pas}</b></div>}
+          {worker.adr && <div><small>Manzil: </small><b>{worker.adr}</b></div>}
+          {worker.info && <div><small>Izoh / lavozim: </small><b>{worker.info}</b></div>}
+          {!worker.bd && !worker.pas && !worker.adr && !worker.info && (
+            <small>Ma’lumot kiritilmagan. «Tahrirlash» orqali qo‘shing.</small>
+          )}
+        </div>
       </details>
 
       {/* Currency chips */}
@@ -1413,35 +1819,58 @@ export function WorkerDetailView({
         </div>
       )}
 
-      {/* Summary Tiles matching Screenshot 8 — ALL clickable */}
-      <div className="sum3">
-        <button type="button" className="tile tr" onClick={() => setSubView('fines')}>
-          Jarima ›
-          <b className="d">{fmt(monthFines, cur)}</b>
-          <small>Berildi: {fmt(monthGivenFines, cur)}</small>
-        </button>
-        <button type="button" className="tile tg" onClick={() => setSubView('calendar')}>
-          Ishlab topilgan ›
-          <b className="g">{fmt(totalEarned, cur)}</b>
-        </button>
-        <button type="button" className="tile tr" onClick={() => setSubView('pay')}>
-          To‘lov ›
-          <b>{fmt(totalPaid, cur)}</b>
-        </button>
-        <div className="all">
-          Olishi kerak (jarima ayirilgan)
-          <b className={balance < 0 ? 'd' : 'g'}>{fmt(balance, cur)}</b>
+      {/* Compact 3+2 Summary Tiles (owner view; workers already see this right at the top) */}
+      {isOwner && (
+        <div className="mb-2 space-y-1.5">
+          <div className="grid grid-cols-3 gap-1.5">
+            <button
+              type="button"
+              className="bare rounded-xl px-2 py-2 text-left"
+              style={{ background: 'var(--card)', border: '1px solid rgba(244,63,94,0.35)' }}
+              onClick={() => setSubView('fines')}
+            >
+              <small className="block text-[10px] text-[var(--mute)] truncate">Jarima ›</small>
+              <b className="block text-[12.5px] d truncate mt-0.5">{nf(monthFines)}</b>
+            </button>
+            <button
+              type="button"
+              className="bare rounded-xl px-2 py-2 text-left"
+              style={{ background: 'var(--card)', border: '1px solid rgba(16,185,129,0.4)' }}
+              onClick={() => setSubView('calendar')}
+            >
+              <small className="block text-[10px] text-[var(--mute)] truncate">Ishlab topilgan ›</small>
+              <b className="block text-[12.5px] g truncate mt-0.5">{nf(totalEarned)}</b>
+            </button>
+            <button
+              type="button"
+              className="bare rounded-xl px-2 py-2 text-left"
+              style={{ background: 'var(--card)', border: '1px solid var(--line)' }}
+              onClick={() => setSubView('pay')}
+            >
+              <small className="block text-[10px] text-[var(--mute)] truncate">To‘lov ›</small>
+              <b className="block text-[12.5px] truncate mt-0.5">{nf(totalPaid)}</b>
+            </button>
+          </div>
+          <div className="grid grid-cols-2 gap-1.5">
+            <div
+              className="rounded-xl px-2.5 py-2 flex items-center justify-between gap-1"
+              style={{ background: 'rgba(106,53,232,0.08)', border: '1px solid var(--main)' }}
+            >
+              <small className="text-[10.5px] font-semibold">Olishi kerak</small>
+              <b className={`text-[13.5px] ${balance < 0 ? 'd' : 'g'}`}>{fmt(balance, cur)}</b>
+            </div>
+            <button
+              type="button"
+              className="bare rounded-xl px-2.5 py-2 flex items-center justify-between gap-1"
+              style={{ background: 'var(--card)', border: '1px solid var(--line)' }}
+              onClick={() => setSubView('adv')}
+            >
+              <small className="text-[10.5px] text-[var(--mute)]">Avans ›</small>
+              <b className="text-[13px] d">{fmt(advDue)}</b>
+            </button>
+          </div>
         </div>
-        <button
-          type="button"
-          className="tile tr text-left"
-          style={{ gridColumn: '1 / -1' }}
-          onClick={() => setSubView('adv')}
-        >
-          Avans ›
-          <b className="d">{fmt(advDue)}</b>
-        </button>
-      </div>
+      )}
 
       {/* Tarix / Hisobotlar */}
       <div className="two tabbar mt-2">
@@ -1619,9 +2048,19 @@ export function WorkerDetailView({
                   </span>
                 </div>
                 {isOwner && (
-                  <button type="button" className="trash" onClick={() => void handleDeleteOp(i)}>
-                    {confirmKey === `rm-${i}` ? 'Ha?' : '🗑'}
-                  </button>
+                  <>
+                    <button
+                      type="button"
+                      style={{ flex: 'none', padding: '0 9px', minHeight: 38, fontSize: 13 }}
+                      aria-label="Tahrirlash"
+                      onClick={() => openEditOp(i)}
+                    >
+                      ✏️
+                    </button>
+                    <button type="button" className="trash" onClick={() => void handleDeleteOp(i)}>
+                      {confirmKey === `rm-${i}` ? 'Ha?' : '🗑'}
+                    </button>
+                  </>
                 )}
               </div>
             ))

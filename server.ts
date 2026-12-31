@@ -6,6 +6,7 @@ import dotenv from 'dotenv';
 import { requireAuth, type AuthRequest } from './src/middleware/auth.ts';
 import {
   ensureWorkspaceMembership,
+  findWorkerCodeConflict,
   findWorkersByCode,
   getOrCreateUser,
   getWorkspaceSnapshot,
@@ -13,13 +14,14 @@ import {
   listRegisteredMembers,
   listWorkspaceSnapshots,
   upsertWorkspaceSnapshot,
+  upsertWorkspaceSnapshotsBatch,
 } from './src/db/users.ts';
 
 dotenv.config();
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const app = express();
-app.use(express.json({ limit: '2mb' }));
+app.use(express.json({ limit: '5mb' }));
 
 // Worker session signing key (reads SESSION_SECRET env var, falls back to per-process CSPRNG)
 const WORKER_SESSION_SECRET =
@@ -54,9 +56,17 @@ const DEFAULT_WORKER_PERMS = {
 type WorkerPerms = typeof DEFAULT_WORKER_PERMS;
 
 const extractWorkerPerms = (payload: Record<string, unknown> | undefined): WorkerPerms => {
-  const raw = (payload?.perms && typeof payload.perms === 'object'
-    ? payload.perms
-    : {}) as Record<string, unknown>;
+  const offObj =
+    payload?.off && typeof payload.off === 'object'
+      ? (payload.off as Record<string, unknown>)
+      : undefined;
+  const raw = (
+    offObj?.perms && typeof offObj.perms === 'object'
+      ? offObj.perms
+      : payload?.perms && typeof payload.perms === 'object'
+        ? payload.perms
+        : {}
+  ) as Record<string, unknown>;
   return {
     a: Boolean(raw.a),
     b: Boolean(raw.b),
@@ -149,17 +159,24 @@ const checkCookieCsrf = (req: Request): boolean => {
   return false;
 };
 
-const setWorkerCookie = (res: Response, token: string) => {
+const isHttpsRequest = (req: Request): boolean => {
+  const xfProto = String(req.headers['x-forwarded-proto'] || '').split(',')[0].trim().toLowerCase();
+  return req.secure || xfProto === 'https';
+};
+
+const setWorkerCookie = (req: Request, res: Response, token: string) => {
+  const base = `${WORKER_COOKIE}=${encodeURIComponent(token)}; HttpOnly; Path=/; Max-Age=${Math.floor(WORKER_TTL_MS / 1000)}`;
   res.setHeader(
     'Set-Cookie',
-    `${WORKER_COOKIE}=${encodeURIComponent(token)}; HttpOnly; Secure; SameSite=None; Partitioned; Path=/; Max-Age=${Math.floor(WORKER_TTL_MS / 1000)}`,
+    isHttpsRequest(req) ? `${base}; Secure; SameSite=None; Partitioned` : `${base}; SameSite=Lax`,
   );
 };
 
-const clearWorkerCookie = (res: Response) => {
+const clearWorkerCookie = (req: Request, res: Response) => {
+  const base = `${WORKER_COOKIE}=; HttpOnly; Path=/; Max-Age=0`;
   res.setHeader(
     'Set-Cookie',
-    `${WORKER_COOKIE}=; HttpOnly; Secure; SameSite=None; Partitioned; Path=/; Max-Age=0`,
+    isHttpsRequest(req) ? `${base}; Secure; SameSite=None; Partitioned` : `${base}; SameSite=Lax`,
   );
 };
 
@@ -169,8 +186,9 @@ const resolveAuthenticatedWorker = async (req: Request) => {
   const session = verifyWorkerToken(token);
   if (!session) return null;
   const workerSnap = await getWorkspaceSnapshot(session.wid, session.rid);
-  if (!workerSnap || workerSnap.kind !== 'x') return null;
+  if (!workerSnap) return null;
   const payload = (workerSnap.payload || {}) as Record<string, unknown>;
+  if (workerSnap.kind !== 'x' && payload.k !== 'x') return null;
   const currentCode = typeof payload.code === 'string' ? payload.code : '';
   if (!currentCode || hashCode(currentCode) !== session.codeHash) return null;
   const perms = extractWorkerPerms(payload);
@@ -195,23 +213,25 @@ app.post('/api/worker/login', async (req, res) => {
     const code = typeof body.code === 'string' ? body.code.trim().slice(0, 64) : '';
     const bizName = typeof body.bizName === 'string' ? body.bizName.trim().slice(0, 120) : '';
 
+    if (!bizName) {
+      res.status(400).json({ error: 'Kompaniya (Business) nomini kiriting.' });
+      return;
+    }
     if (code.replace(/[^A-Za-z0-9]/g, '').length < 4) {
       res.status(400).json({ error: 'Xodim kodini kiriting (kamida 4 belgi).' });
       return;
     }
 
-    const matches = await findWorkersByCode(code, bizName || undefined);
+    const matches = await findWorkersByCode(code, bizName);
     if (matches.length === 0) {
       res.status(404).json({
-        error: bizName
-          ? 'Bu Business nomi va kod topilmadi. Rahbar saytni bir marta ochib yangilaganini va kod to‘g‘riligini tekshiring.'
-          : 'Bunday kod topilmadi. Rahbar saytni bir marta ochib yangilaganini va kod to‘g‘riligini tekshiring.',
+        error: 'Kompaniya nomi yoki xodim kodi noto‘g‘ri. Rahbardan aniq nom va kodni tekshiring.',
       });
       return;
     }
     if (matches.length > 1) {
       res.status(409).json({
-        error: 'Bu kod bir nechta biznesda bor. Iltimos, Business nomini ham kiriting.',
+        error: 'Bu kod bir nechta xodimga biriktirilgan. Rahbar har bir xodimga alohida kod berishi kerak.',
       });
       return;
     }
@@ -227,7 +247,7 @@ app.post('/api/worker/login', async (req, res) => {
       codeHash: hashCode(code),
       exp: Date.now() + WORKER_TTL_MS,
     });
-    setWorkerCookie(res, token);
+    setWorkerCookie(req, res, token);
     res.json({
       token,
       workspaceId: match.workspaceId,
@@ -264,8 +284,8 @@ app.get('/api/worker/session', async (req, res) => {
   }
 });
 
-app.post('/api/worker/logout', (_req, res) => {
-  clearWorkerCookie(res);
+app.post('/api/worker/logout', (req, res) => {
+  clearWorkerCookie(req, res);
   res.json({ ok: true });
 });
 
@@ -496,8 +516,12 @@ app.post('/api/sync/bootstrap', requireAuth, async (req: AuthRequest, res) => {
     }
     res.json({ ok: true, uid: userRow.uid });
   } catch (error) {
-    console.error('Sync bootstrap failed:', error);
     const message = error instanceof Error ? error.message : 'Sync failed';
+    if (message === 'Forbidden workspace access') {
+      res.status(403).json({ error: 'Forbidden' });
+      return;
+    }
+    console.error('Sync bootstrap failed:', error);
     res.status(500).json({ error: message });
   }
 });
@@ -541,17 +565,80 @@ app.post('/api/sync/record', requireAuth, async (req: AuthRequest, res) => {
       return;
     }
 
+    const recordPayload = body.payload as Record<string, unknown>;
+    if (kind === 'x' && typeof recordPayload.code === 'string' && recordPayload.code.trim()) {
+      const conflict = await findWorkerCodeConflict(workspaceId, recordId, recordPayload.code);
+      if (conflict) {
+        res.status(409).json({
+          error: `Bu kod allaqachon «${conflict.name}» xodimga biriktirilgan. Boshqa kod tanlang.`,
+        });
+        return;
+      }
+    }
+
     await upsertWorkspaceSnapshot(
       workspaceId,
       recordId,
       kind,
-      body.payload as Record<string, unknown>,
+      recordPayload,
       uid,
       clientAt,
     );
     res.json({ ok: true });
   } catch (error) {
     console.error('Sync record failed:', error);
+    const message = error instanceof Error ? error.message : 'Sync failed';
+    res.status(500).json({ error: message });
+  }
+});
+
+// Persist multiple record snapshots in ONE single transaction (fast Android & web sync)
+app.post('/api/sync/batch', requireAuth, async (req: AuthRequest, res) => {
+  try {
+    const uid = req.user!.uid;
+    const email = req.user!.email ?? '';
+    const displayName = String(req.user!.name || email.split('@')[0] || 'User').slice(0, 120);
+    const body = req.body as {
+      workspaceId?: unknown;
+      items?: unknown;
+    };
+
+    const workspaceId = typeof body.workspaceId === 'string' ? body.workspaceId.trim().slice(0, 128) : '';
+    if (!workspaceId || !/^[A-Za-z0-9_-]+$/.test(workspaceId) || !Array.isArray(body.items)) {
+      res.status(400).json({ error: 'Invalid batch payload' });
+      return;
+    }
+
+    const userRow = await getOrCreateUser(uid, email, displayName);
+    const allowed = await isWorkspaceMember(workspaceId, userRow.id);
+    if (!allowed) {
+      res.status(403).json({ error: 'Forbidden' });
+      return;
+    }
+
+    const validItems = body.items
+      .slice(0, 200)
+      .filter((raw): raw is Record<string, unknown> => Boolean(raw && typeof raw === 'object' && !Array.isArray(raw)))
+      .map((raw) => {
+        const recordId = typeof raw.recordId === 'string' ? raw.recordId.trim().slice(0, 128) : '';
+        const kind = typeof raw.kind === 'string' ? raw.kind.trim().slice(0, 16) : 'c';
+        const clientAt =
+          typeof raw.clientAt === 'number' && Number.isFinite(raw.clientAt)
+            ? Math.floor(raw.clientAt)
+            : Date.now();
+        const payload =
+          raw.payload && typeof raw.payload === 'object' && !Array.isArray(raw.payload)
+            ? (raw.payload as Record<string, unknown>)
+            : null;
+        if (!recordId || !/^[A-Za-z0-9_-]+$/.test(recordId) || !payload) return null;
+        return { recordId, kind, payload, clientAt };
+      })
+      .filter((x): x is { recordId: string; kind: string; payload: Record<string, unknown>; clientAt: number } => x !== null);
+
+    await upsertWorkspaceSnapshotsBatch(workspaceId, validItems, uid);
+    res.json({ ok: true, count: validItems.length });
+  } catch (error) {
+    console.error('Sync batch failed:', error);
     const message = error instanceof Error ? error.message : 'Sync failed';
     res.status(500).json({ error: message });
   }
@@ -601,8 +688,24 @@ async function startServer() {
     app.use(vite.middlewares);
   } else {
     const distDir = path.resolve(__dirname, 'dist');
-    app.use(express.static(distDir));
+    app.use(
+      express.static(distDir, {
+        setHeaders(res, filePath) {
+          if (
+            filePath.endsWith('.html') ||
+            filePath.endsWith('sw.js') ||
+            filePath.endsWith('service-worker.js') ||
+            filePath.endsWith('manifest.webmanifest') ||
+            filePath.endsWith('registerSW.js') ||
+            filePath.endsWith('version.json')
+          ) {
+            res.setHeader('Cache-Control', 'no-store, no-cache, must-revalidate');
+          }
+        },
+      }),
+    );
     app.get('*', (_req, res) => {
+      res.setHeader('Cache-Control', 'no-store, no-cache, must-revalidate');
       res.sendFile(path.join(distDir, 'index.html'));
     });
   }

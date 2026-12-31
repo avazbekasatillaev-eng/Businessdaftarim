@@ -41,7 +41,7 @@ interface CashboxViewProps {
   onNotify: (msg: string) => void;
 }
 
-type KassaSub = 'main' | 'form' | 'sum' | 'loss' | 'dyn' | 'set';
+type KassaSub = 'main' | 'form' | 'sum' | 'loss' | 'dyn' | 'set' | 'sof';
 type KassaTab = 'all' | 'out' | 'in' | 'debt';
 type PeriodKey = 'all' | 'day' | 'week' | 'month' | 'year' | 'custom';
 
@@ -1168,6 +1168,113 @@ export function CashboxView({
     );
   }
 
+  // Sub-view: Sof balans — 2-column Kirimlar (left) & Chiqimlar (right)
+  if (sub === 'sof') {
+    const baseOps = allOps
+      .filter((o) => !o.x && cu(o) === cur)
+      .filter((o) => inPeriod(isoFromOp(o.d), per, from, to))
+      .filter((o) => {
+        if (method === 'Naqd') return (o.m || 'Naqd') === 'Naqd';
+        if (method === 'other') return (o.m || 'Naqd') !== 'Naqd';
+        return true;
+      })
+      .sort((a, b) => isoFromOp(b.d).localeCompare(isoFromOp(a.d)));
+    const inOps = baseOps.filter((o) => Number(o.a ?? 0) > 0);
+    const outOps = baseOps.filter((o) => Number(o.a ?? 0) < 0);
+    const inTotal = r2(inOps.reduce((s, o) => s + Number(o.a ?? 0), 0));
+    const outTotal = r2(outOps.reduce((s, o) => s + Math.abs(Number(o.a ?? 0)), 0));
+    const netTotal = r2(inTotal - outTotal);
+
+    return (
+      <div>
+        <div className="top">
+          <button type="button" onClick={() => setSub('main')}>← Orqaga</button>
+          <h1>Sof balans</h1>
+          <span className="w-[38px]" />
+        </div>
+
+        <div className="hero" style={{ padding: '12px 14px' }}>
+          <span>Sof balans ({PERIOD_LABELS[per]} · {cur})</span>
+          <b className={netTotal >= 0 ? '' : 'd'} style={{ fontSize: 22 }}>{fmt(netTotal, cur)}</b>
+          <div className="vs" style={{ marginTop: 4 }}>
+            <span>↓ Kirim: <strong>{nf(inTotal)}</strong></span>
+            <span>↑ Chiqim: <strong>{nf(outTotal)}</strong></span>
+          </div>
+        </div>
+
+        <div className="grid grid-cols-2 gap-2 items-start">
+          {/* LEFT COLUMN: Kirimlar ro‘yxati */}
+          <div
+            className="card2"
+            style={{ marginBottom: 0, padding: '8px', borderColor: 'rgba(16,185,129,0.5)' }}
+          >
+            <div className="pb-1.5 mb-1.5" style={{ borderBottom: '1px solid var(--line)' }}>
+              <b className="block text-[12.5px] g">↓ Kirimlar ({inOps.length})</b>
+              <small className="g font-bold text-[11.5px]">+{fmt(inTotal, cur)}</small>
+            </div>
+            {inOps.length === 0 ? (
+              <small className="block text-[11px] py-2">Kirim yo‘q</small>
+            ) : (
+              <div className="space-y-1">
+                {inOps.map((o, i) => (
+                  <button
+                    key={`in-${o.docId}-${o.idx}-${i}`}
+                    type="button"
+                    className="bare w-full text-left rounded-lg p-1.5"
+                    style={{ background: 'var(--bg)', border: '1px solid var(--line)' }}
+                    onClick={() => openEditForm(o as RawOp & { docId: string; idx: number; loss?: number })}
+                  >
+                    <div className="flex items-start justify-between gap-1">
+                      <b className="text-[11.5px] truncate">{o.g || 'Kirim'}</b>
+                      <b className="text-[11px] g shrink-0">+{nf(Number(o.a ?? 0))}</b>
+                    </div>
+                    <small className="block text-[10px] truncate text-[var(--mute)]">
+                      {dmy(o.d || '').split(',')[0]} {o.c ? `· ${o.c}` : ''}
+                    </small>
+                  </button>
+                ))}
+              </div>
+            )}
+          </div>
+
+          {/* RIGHT COLUMN: Chiqimlar ro‘yxati */}
+          <div
+            className="card2"
+            style={{ marginBottom: 0, padding: '8px', borderColor: 'rgba(244,63,94,0.5)' }}
+          >
+            <div className="pb-1.5 mb-1.5" style={{ borderBottom: '1px solid var(--line)' }}>
+              <b className="block text-[12.5px] d">↑ Chiqimlar ({outOps.length})</b>
+              <small className="d font-bold text-[11.5px]">−{fmt(outTotal, cur)}</small>
+            </div>
+            {outOps.length === 0 ? (
+              <small className="block text-[11px] py-2">Chiqim yo‘q</small>
+            ) : (
+              <div className="space-y-1">
+                {outOps.map((o, i) => (
+                  <button
+                    key={`out-${o.docId}-${o.idx}-${i}`}
+                    type="button"
+                    className="bare w-full text-left rounded-lg p-1.5"
+                    style={{ background: 'var(--bg)', border: '1px solid var(--line)' }}
+                    onClick={() => openEditForm(o as RawOp & { docId: string; idx: number; loss?: number })}
+                  >
+                    <div className="flex items-start justify-between gap-1">
+                      <b className="text-[11.5px] truncate">{o.g || 'Chiqim'}</b>
+                      <b className="text-[11px] d shrink-0">−{nf(Math.abs(Number(o.a ?? 0)))}</b>
+                    </div>
+                    <small className="block text-[10px] truncate text-[var(--mute)]">
+                      {dmy(o.d || '').split(',')[0]} {o.c ? `· ${o.c}` : ''}
+                    </small>
+                  </button>
+                ))}
+              </div>
+            )}
+          </div>
+        </div>
+      </div>
+    );
+  }
+
   // Main Kassa View
   const totalFlow = totals.inc + totals.out;
   const inPct = totalFlow > 0 ? (totals.inc / totalFlow) * 100 : 50;
@@ -1206,18 +1313,27 @@ export function CashboxView({
         </button>
       </div>
 
-      {/* Full-width Sof balans hero card */}
-      <div className="hero my-2">
-        <span>Sof balans</span>
+      {/* Clickable Sof balans hero card — opens 2-column Kirimlar / Chiqimlar view */}
+      <button
+        type="button"
+        className="hero herobtn my-2 w-full text-left"
+        onClick={() => setSub('sof')}
+      >
+        <div className="flex items-center justify-between gap-2 w-full">
+          <span>Sof balans</span>
+          <span className="text-[11px] font-bold px-2.5 py-0.5 rounded-full bg-white/15">
+            Ro‘yxat ›
+          </span>
+        </div>
         <b>{fmt(totals.bal, cur)}</b>
         <div className="versus">
           <u style={{ width: `${inPct}%` }} />
         </div>
         <div className="vs">
-          <span>↓ {nf(totals.inc)}</span>
-          <span>↑ {nf(totals.out)}</span>
+          <span>↓ Kirim: {nf(totals.inc)}</span>
+          <span>↑ Chiqim: {nf(totals.out)}</span>
         </div>
-      </div>
+      </button>
 
       <div className="tip">
         <i>{totals.bal >= 0 ? '✅' : '⚠️'}</i>

@@ -58,7 +58,7 @@ export function SalesView({
   const [pickingCustomer, setPickingCustomer] = useState(false);
   const [custSearch, setCustSearch] = useState('');
   const [custId, setCustId] = useState('');
-  const [mode, setMode] = useState<'r' | 'w'>('r'); // r = Chakana, w = Ulgurji
+  const [mode, setMode] = useState<'r' | 'q'>('r'); // r = Chakana, q = Tezkor sotuv
 
   const [itemName, setItemName] = useState('');
   const [itemQty, setItemQty] = useState('1');
@@ -71,6 +71,19 @@ export function SalesView({
   const [payMethod, setPayMethod] = useState<'Nasiya' | string>('Naqd');
   const [paidAmt, setPaidAmt] = useState('');
   const [busy, setBusy] = useState(false);
+  const [delKey, setDelKey] = useState('');
+  const [restoreStockOnDel, setRestoreStockOnDel] = useState(true);
+  const [editingSale, setEditingSale] = useState<{
+    docId: string;
+    idx: number;
+    who: string;
+    phone: string;
+    debt: string;
+    m: string;
+    items: SaleItem[];
+    no?: string;
+    d: string;
+  } | null>(null);
 
   // Barcode / QR scanner state (moved from Kassa)
   const [scanning, setScanning] = useState(false);
@@ -119,7 +132,7 @@ export function SalesView({
 
   useEffect(() => {
     if (!matchedProd || editingIdx !== null) return;
-    const price = mode === 'w' && matchedProd.w ? matchedProd.w : matchedProd.s || matchedProd.c || 0;
+    const price = matchedProd.s || matchedProd.c || 0;
     setItemPrice(price ? String(price) : '');
     setItemCost(matchedProd.c ? String(matchedProd.c) : '');
   }, [matchedProd, mode, editingIdx]);
@@ -144,7 +157,7 @@ export function SalesView({
   const pickProduct = (idx: number, autoAdd = false) => {
     const p = prods[idx];
     if (!p) return;
-    const price = mode === 'w' && p.w ? p.w : p.s || p.c || 0;
+    const price = p.s || p.c || 0;
     if (autoAdd) {
       const existIdx = cart.findIndex((x) => x.n.toLowerCase() === p.n.toLowerCase());
       if (existIdx >= 0) {
@@ -314,31 +327,29 @@ export function SalesView({
         }
       }
 
-      // 3. Always record sale margin in kassa so it is always visible in Kassa
-      {
-        const kDocId = `kassa-${ymd().slice(0, 7)}`;
-        const kDoc = records.find((r) => r.id === kDocId);
-        const totalCost = cart.reduce((s, x) => {
-          const matched = prods.find((p) => p.n.toLowerCase() === x.n.toLowerCase());
-          const uc = x.c && x.c > 0 ? x.c : matched?.c || 0;
-          return s + x.q * uc;
-        }, 0);
-        const fullMargin = r2(grandTotal - totalCost);
-        const kAmt = totalCost > 0 ? fullMargin : paidNum || grandTotal;
-        const kEntry: RawOp = {
-          a: kAmt,
-          u: 'UZS',
-          g: 'Savdo',
-          m: payMethod === 'Nasiya' ? 'Nasiya' : payMethod,
-          c:
-            totalCost > 0
-              ? `Marja: ${nf(fullMargin)} (tushum ${nf(paidNum)}/${nf(grandTotal)}) · ${selectedCust?.n || 'Mijozsiz'} · ${saleSummary}`
-              : `Sotuv (tushum ${nf(paidNum)}/${nf(grandTotal)}) · ${selectedCust?.n || 'Mijozsiz'} · ${saleSummary}`,
-          d: dtStr,
-          ...(debtNum > 0 ? { ref: `sotuv-${no}` } : {}),
-        };
-        await onSaveRecord(kDocId, { k: 'c', n: '', ph: '', ops: [...getOps(kDoc), kEntry] });
-      }
+      // Always save ref so deleting from Sotuv tarixi can clean up linked kassa entry
+      const kDocId = `kassa-${ymd().slice(0, 7)}`;
+      const kDoc = records.find((r) => r.id === kDocId);
+      const totalCost = cart.reduce((s, x) => {
+        const matched = prods.find((p) => p.n.toLowerCase() === x.n.toLowerCase());
+        const uc = x.c && x.c > 0 ? x.c : matched?.c || 0;
+        return s + x.q * uc;
+      }, 0);
+      const fullMargin = r2(grandTotal - totalCost);
+      const kAmt = totalCost > 0 ? fullMargin : paidNum || grandTotal;
+      const kEntry: RawOp = {
+        a: kAmt,
+        u: 'UZS',
+        g: 'Savdo',
+        m: payMethod === 'Nasiya' ? 'Nasiya' : payMethod,
+        c:
+          totalCost > 0
+            ? `Marja: ${nf(fullMargin)} (tushum ${nf(paidNum)}/${nf(grandTotal)}) · ${selectedCust?.n || (mode === 'q' ? 'Tezkor sotuv' : 'Mijozsiz')} · ${saleSummary}`
+            : `Sotuv (tushum ${nf(paidNum)}/${nf(grandTotal)}) · ${selectedCust?.n || (mode === 'q' ? 'Tezkor sotuv' : 'Mijozsiz')} · ${saleSummary}`,
+        d: dtStr,
+        ref: `sotuv-${no}`,
+      };
+      await onSaveRecord(kDocId, { k: 'c', n: '', ph: '', ops: [...getOps(kDoc), kEntry] });
 
       // 4. Save sale record to sotuv-YYYY-MM
       const hDocId = `sotuv-${ymd().slice(0, 7)}`;
@@ -347,7 +358,7 @@ export function SalesView({
         no,
         d: dtIso,
         cid: selectedCust?.id || '',
-        who: selectedCust?.n || 'Mijozsiz',
+        who: selectedCust?.n || (mode === 'q' ? 'Tezkor sotuv' : 'Mijozsiz'),
         phone: selectedCust?.ph || '',
         c: saleSummary,
         items: cart,
@@ -365,6 +376,185 @@ export function SalesView({
       setPaidAmt('');
       onNotify('Sotuv yakunlandi!');
       onOpenInvoice(nkFromSale(saleOp));
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const handleQuickAddAndClose = async () => {
+    let finalCart = [...cart];
+    if (itemName.trim() && dec(itemQty) > 0 && dec(itemPrice) > 0) {
+      finalCart = [
+        ...finalCart,
+        {
+          n: itemName.trim(),
+          q: dec(itemQty),
+          price: dec(itemPrice),
+          c: matchedProd?.c || 0,
+          u: matchedProd?.u || 'dona',
+        },
+      ];
+      setItemName('');
+      setItemQty('1');
+      setItemPrice('');
+      setItemCost('');
+    }
+    if (finalCart.length === 0) {
+      onNotify('Kamida bitta mahsulot nomi, soni va narxini kiriting');
+      return;
+    }
+    setBusy(true);
+    try {
+      const dtIso = nowDT();
+      const dtStr = stampRu();
+      const total = r2(finalCart.reduce((s, x) => s + x.q * x.price, 0));
+      const saleSummary = finalCart.map((x) => `${x.n} ${x.q}×${x.price}`).join(', ');
+      const no = hashNo(dtIso + saleSummary);
+
+      const hDocId = `sotuv-${ymd().slice(0, 7)}`;
+      const hDoc = records.find((r) => r.id === hDocId);
+      const saleOp: RawOp = {
+        no,
+        d: dtIso,
+        cid: selectedCust?.id || '',
+        who: selectedCust?.n || 'Tezkor sotuv',
+        phone: selectedCust?.ph || '',
+        c: saleSummary,
+        items: finalCart,
+        total,
+        debt: 0,
+        m: payMethod === 'Nasiya' ? 'Naqd' : payMethod,
+        prev: selectedCust ? bal(selectedCust, 'UZS') : null,
+        next: selectedCust ? bal(selectedCust, 'UZS') : null,
+      };
+      await onSaveRecord(hDocId, { k: 'h', n: '', ph: '', ops: [...getOps(hDoc), saleOp] });
+
+      const kDocId = `kassa-${ymd().slice(0, 7)}`;
+      const kDoc = records.find((r) => r.id === kDocId);
+      await onSaveRecord(kDocId, {
+        k: 'c',
+        n: '',
+        ph: '',
+        ops: [
+          ...getOps(kDoc),
+          {
+            a: total,
+            u: 'UZS',
+            g: 'Savdo',
+            m: payMethod === 'Nasiya' ? 'Naqd' : payMethod,
+            c: `Tezkor sotuv · ${selectedCust?.n || 'Bozor'} · ${saleSummary}`,
+            d: dtStr,
+            ref: `sotuv-${no}`,
+          },
+        ],
+      });
+
+      setCart([]);
+      setDiscount('');
+      setPaidAmt('');
+      onNotify('Tezkor sotuv saqlandi — nakladnoy tayyor!');
+      onOpenInvoice(nkFromSale(saleOp));
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const handleDeleteHistorySale = async (s: ReturnType<typeof allSales>[number]) => {
+    setBusy(true);
+    try {
+      const hDoc = records.find((r) => r.id === s.docId);
+      const nextOps = getOps(hDoc).filter((_, i) => i !== s.idx);
+      await onSaveRecord(s.docId, { k: 'h', n: '', ph: '', ops: nextOps });
+
+      if (restoreStockOnDel && (s.items || []).length > 0) {
+        const pDoc = getProdDoc(records);
+        const pOps = getOps(pDoc).map((o) => ({ ...o }));
+        let stockChanged = false;
+        s.items.forEach((it) => {
+          const pi = pOps.findIndex((o) => String(o.n || '').toLowerCase() === it.n.toLowerCase());
+          if (pi >= 0) {
+            pOps[pi].q = r2(Number(pOps[pi].q ?? 0) + Number(it.q));
+            stockChanged = true;
+          }
+        });
+        if (stockChanged) {
+          await onSaveRecord('mahsulot', { k: 'p', n: '', ph: '', ops: pOps });
+        }
+      }
+
+      if (s.no) {
+        const refTag = `sotuv-${s.no}`;
+        const kDoc = records.find(
+          (r) => (r.k === 'c' || r.id.startsWith('kassa-')) && getOps(r).some((o) => o.ref === refTag),
+        );
+        if (kDoc) {
+          await onSaveRecord(kDoc.id, {
+            k: 'c',
+            n: '',
+            ph: '',
+            ops: getOps(kDoc).filter((o) => o.ref !== refTag),
+          });
+        }
+      }
+      setDelKey('');
+      onNotify('Sotuv cheki o‘chirildi');
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const handleSaveEditedSale = async () => {
+    if (!editingSale) return;
+    if (editingSale.items.length === 0) {
+      onNotify('Kamida bitta tovar qolishi kerak');
+      return;
+    }
+    setBusy(true);
+    try {
+      const hDoc = records.find((r) => r.id === editingSale.docId);
+      const ops = [...getOps(hDoc)];
+      const orig = ops[editingSale.idx];
+      if (!orig) return;
+      const cleanItems = editingSale.items.filter((it) => it.n.trim() && it.q > 0);
+      const newTotal = r2(cleanItems.reduce((s, it) => s + it.q * it.price, 0));
+      const newCost = r2(cleanItems.reduce((s, it) => s + it.q * (it.c || 0), 0));
+      const newDebt = Math.max(0, Math.min(newTotal, dec(editingSale.debt)));
+      const newMargin = newCost > 0 ? r2(newTotal - newCost) : 0;
+
+      ops[editingSale.idx] = {
+        ...orig,
+        who: editingSale.who.trim() || 'Mijozsiz',
+        phone: editingSale.phone.trim(),
+        m: editingSale.m || 'Naqd',
+        items: cleanItems,
+        total: newTotal,
+        debt: newDebt,
+        c: `${cleanItems.length} ta yuk`,
+      };
+      await onSaveRecord(editingSale.docId, { k: 'h', n: '', ph: '', ops });
+
+      // Update linked kassa entry margin/amount if found
+      if (editingSale.no) {
+        const refTag = `sotuv-${editingSale.no}`;
+        const kDoc = records.find(
+          (r) => (r.k === 'c' || r.id.startsWith('kassa-')) && getOps(r).some((o) => o.ref === refTag),
+        );
+        if (kDoc) {
+          const nextKOps = getOps(kDoc).map((o) =>
+            o.ref === refTag
+              ? {
+                  ...o,
+                  a: newCost > 0 ? newMargin : r2(newTotal - newDebt),
+                  m: editingSale.m || o.m || 'Naqd',
+                  c: `Sotuv #${editingSale.no} (${editingSale.who.trim() || 'Mijozsiz'})`,
+                }
+              : o,
+          );
+          await onSaveRecord(kDoc.id, { k: 'c', n: '', ph: '', ops: nextKOps });
+        }
+      }
+      setEditingSale(null);
+      onNotify('Chek yangilandi');
     } finally {
       setBusy(false);
     }
@@ -512,7 +702,7 @@ export function SalesView({
         <div className="sstock">
           {prods.map((p, idx) => {
             const c = codeOfProd(p, idx);
-            const price = mode === 'w' && p.w ? p.w : p.s || p.c || 0;
+            const price = p.s || p.c || 0;
             return (
               <button
                 key={`${p.n}-${idx}`}
@@ -600,44 +790,107 @@ export function SalesView({
         </button>
         <button
           type="button"
-          className={mode === 'w' ? 'p' : ''}
-          onClick={() => setMode('w')}
+          className={mode === 'q' ? 'p' : ''}
+          onClick={() => setMode('q')}
         >
-          Ulgurji
+          ⚡ Tezkor sotuv
         </button>
       </div>
 
       {/* Add item box */}
-      <div className="card2 addbox">
-        <label>
-          Yuk nomi
-          <input
-            placeholder="Yuk nomini yozing yoki pastdan tanlang"
-            value={itemName}
-            onChange={(e) => setItemName(e.target.value)}
-          />
-        </label>
-        {matchedProd && (
-          <small className="g mb-1.5">
-            Omborda: {matchedProd.q} {matchedProd.u} · Tan narx: {fmt(matchedProd.c)}
-          </small>
-        )}
-        {suggestions.length > 0 && (
-          <div className="mb-2 flex flex-col gap-1">
-            {suggestions.map((p) => {
-              const idx = prods.findIndex((x) => x.n === p.n);
-              return (
-                <button
-                  key={p.n}
-                  type="button"
-                  className="op"
-                  style={{ margin: 0, padding: '6px 10px' }}
-                  onClick={() => pickProduct(idx, false)}
-                >
-                  <span>{p.n}</span>
-                  <small>
-                    {p.q} {p.u} · {fmt(mode === 'w' && p.w ? p.w : p.s)}
-                  </small>
+      {mode === 'q' ? (
+        <div className="card2 addbox" style={{ border: '1.5px solid var(--main)', padding: '11px' }}>
+          <b className="block text-[13.5px] v mb-2">⚡ Tezkor sotuv (bozor uchun)</b>
+
+          {/* Compact single row: Tovar nomi | Soni | Qiymati */}
+          <div
+            className="grid gap-1.5 mb-1.5"
+            style={{ gridTemplateColumns: 'minmax(0,1.6fr) minmax(0,0.62fr) minmax(0,1fr)' }}
+          >
+            <input
+              placeholder="Tovar nomi"
+              value={itemName}
+              onChange={(e) => setItemName(e.target.value)}
+              style={{ minWidth: 0, minHeight: 38, marginBottom: 0, fontSize: 12.5, padding: '6px 8px' }}
+            />
+            <input
+              type="text"
+              inputMode="decimal"
+              placeholder="Soni"
+              value={itemQty}
+              onChange={(e) => setItemQty(e.target.value)}
+              style={{ minWidth: 0, minHeight: 38, marginBottom: 0, fontSize: 12.5, padding: '6px 8px' }}
+            />
+            <input
+              type="text"
+              inputMode="decimal"
+              placeholder="Qiymati"
+              value={itemPrice}
+              onChange={(e) => setItemPrice(e.target.value)}
+              style={{ minWidth: 0, minHeight: 38, marginBottom: 0, fontSize: 12.5, padding: '6px 8px' }}
+            />
+          </div>
+
+          <div
+            className="kv py-1 px-2.5 rounded-lg mb-2 text-[12px]"
+            style={{ background: 'var(--bg)', border: '1px solid var(--line)' }}
+          >
+            <small className="font-semibold">Qator summasi:</small>
+            <b className="g text-[14px]">
+              {fmt(r2(Math.max(0, dec(itemQty)) * Math.max(0, dec(itemPrice))))}
+            </b>
+          </div>
+
+          <div className="two" style={{ gap: 8 }}>
+            <button
+              type="button"
+              style={{ minHeight: 40, fontSize: 13, fontWeight: 700 }}
+              onClick={handleAddLine}
+            >
+              {editingIdx !== null ? '✓ Yangilash' : '+ Qo‘shish'}
+            </button>
+            <button
+              type="button"
+              className="p"
+              style={{ minHeight: 40, fontSize: 13, fontWeight: 700 }}
+              disabled={busy}
+              onClick={() => void handleQuickAddAndClose()}
+            >
+              Saqlash
+            </button>
+          </div>
+        </div>
+      ) : (
+        <div className="card2 addbox">
+          <label>
+            Yuk nomi
+            <input
+              placeholder="Yuk nomini yozing yoki pastdan tanlang"
+              value={itemName}
+              onChange={(e) => setItemName(e.target.value)}
+            />
+          </label>
+          {matchedProd && (
+            <small className="g mb-1.5">
+              Omborda: {matchedProd.q} {matchedProd.u} · Tan narx: {fmt(matchedProd.c)}
+            </small>
+          )}
+          {suggestions.length > 0 && (
+            <div className="mb-2 flex flex-col gap-1">
+              {suggestions.map((p) => {
+                const idx = prods.findIndex((x) => x.n === p.n);
+                return (
+                  <button
+                    key={p.n}
+                    type="button"
+                    className="op"
+                    style={{ margin: 0, padding: '6px 10px' }}
+                    onClick={() => pickProduct(idx, false)}
+                  >
+                    <span>{p.n}</span>
+                    <small>
+                      {p.q} {p.u} · {fmt(p.s)}
+                    </small>
                 </button>
               );
             })}
@@ -711,191 +964,431 @@ export function SalesView({
           {editingIdx !== null ? '✓ O‘zgartirishni saqlash' : '+ Yukni qo‘shish'}
         </button>
       </div>
+      )}
 
       <h3>Qo‘shilgan yuklar ({cart.length})</h3>
       {cart.length === 0 ? (
         <div className="empty">Hozircha yuk qo‘shilmagan</div>
       ) : (
-        cart.map((item, idx) => (
-          <div key={`${item.n}-${idx}`} className="sline">
-            <i>{idx + 1}</i>
-            <div className="who">
-              <b>{item.n}</b>
-              <span>
-                {item.q} {item.u || 'dona'} × {fmt(item.price)}
-                {item.c && item.c > 0 ? (
-                  <>
-                    {' '}
-                    · <small className="inline">Bitish: {fmt(item.c)}</small>
-                    {' '}
-                    · <small className={`inline ${item.price - item.c >= 0 ? 'g' : 'd'}`}>
-                      Foyda: {fmt(r2((item.price - item.c) * item.q))}
-                    </small>
-                  </>
-                ) : null}
+        <div
+          className="rounded-2xl overflow-hidden mb-2.5"
+          style={{ background: 'var(--card)', border: '1.5px solid var(--line)' }}
+        >
+          {cart.map((item, idx) => (
+            <div
+              key={`${item.n}-${idx}`}
+              className="flex items-center gap-2 px-2.5 py-2"
+              style={{ borderBottom: idx < cart.length - 1 ? '1px solid var(--line)' : 'none' }}
+            >
+              <span
+                className="w-6 h-6 rounded-full shrink-0 flex items-center justify-center text-[11px] font-bold"
+                style={{ background: 'rgba(106,53,232,0.12)', color: 'var(--main)' }}
+              >
+                {idx + 1}
               </span>
-              <strong>{fmt(item.q * item.price)}</strong>
+              <div className="min-w-0 flex-1">
+                <b className="block text-[13px] truncate">{item.n}</b>
+                <small className="block text-[11px] text-[var(--mute)]">
+                  {item.q} {item.u || 'dona'} × {nf(item.price)}
+                  {item.c && item.c > 0 ? (
+                    <>
+                      {' '}· Bitish: {nf(item.c)} ·{' '}
+                      <span className={item.price - item.c >= 0 ? 'g font-semibold' : 'd font-semibold'}>
+                        Foyda: {nf(r2((item.price - item.c) * item.q))}
+                      </span>
+                    </>
+                  ) : null}
+                </small>
+              </div>
+              <b className="text-[13px] shrink-0">{fmt(item.q * item.price)}</b>
+              <button
+                type="button"
+                style={{ minHeight: 28, height: 28, padding: '0 7px', fontSize: 12 }}
+                onClick={() => {
+                  setItemName(item.n);
+                  setItemQty(String(item.q));
+                  setItemPrice(String(item.price));
+                  setItemCost(String(item.c || 0));
+                  setEditingIdx(idx);
+                }}
+                aria-label="Tahrirlash"
+              >
+                ✏️
+              </button>
+              <button
+                type="button"
+                className="trash"
+                style={{ minHeight: 28, height: 28, padding: '0 7px', fontSize: 12 }}
+                onClick={() => setCart(cart.filter((_, i) => i !== idx))}
+                aria-label="O‘chirish"
+              >
+                🗑
+              </button>
             </div>
-            <button
-              type="button"
-              onClick={() => {
-                setItemName(item.n);
-                setItemQty(String(item.q));
-                setItemPrice(String(item.price));
-                setItemCost(String(item.c || 0));
-                setEditingIdx(idx);
-              }}
-              aria-label="Tahrirlash"
-            >
-              ✏️
-            </button>
-            <button
-              type="button"
-              className="trash"
-              style={{ height: 38 }}
-              onClick={() => setCart(cart.filter((_, i) => i !== idx))}
-              aria-label="O‘chirish"
-            >
-              🗑
-            </button>
+          ))}
+          <div
+            className="flex items-center justify-between px-3 py-2"
+            style={{ background: 'rgba(16,185,129,0.09)', borderTop: '1.5px solid #10b981' }}
+          >
+            <b className="text-[13px]">Umumiy ({cart.length} ta)</b>
+            <b className="g text-[16px]">{fmt(subtotal)}</b>
           </div>
-        ))
+        </div>
       )}
 
       {cart.length > 0 && (
-        <div className="card2">
-          <div className="kv">
-            <span>Yuklar summasi</span>
-            <b>{fmt(subtotal)}</b>
-          </div>
-          <label>
-            Chegirma
-            <input
-              type="number"
-              inputMode="decimal"
-              placeholder="0"
-              value={discount}
-              onChange={(e) => setDiscount(e.target.value)}
-            />
-          </label>
-          <label className="mb-1">To‘lov turi</label>
-          <div className="chips wrap">
-            {['Nasiya', ...PAY_METHODS].map((m) => (
-              <button
-                key={m}
-                type="button"
-                className={payMethod === m ? 'p' : ''}
-                onClick={() => {
-                  setPayMethod(m);
-                  if (m === 'Nasiya') setPaidAmt('0');
-                  else setPaidAmt('');
-                }}
-              >
-                {m}
-              </button>
-            ))}
-          </div>
-          {payMethod !== 'Nasiya' && (
+        mode === 'q' ? (
+          <button
+            type="button"
+            className="big green w-full mb-2"
+            disabled={busy}
+            onClick={() => void handleQuickAddAndClose()}
+          >
+            🧾 Yakunlash va Nakladnoy
+          </button>
+        ) : (
+          <div className="card2">
+            <div className="kv">
+              <span>Yuklar summasi</span>
+              <b>{fmt(subtotal)}</b>
+            </div>
             <label>
-              To‘langan summa
+              Chegirma
               <input
                 type="number"
                 inputMode="decimal"
-                placeholder={String(grandTotal)}
-                value={paidAmt}
-                onChange={(e) => setPaidAmt(e.target.value)}
+                placeholder="0"
+                value={discount}
+                onChange={(e) => setDiscount(e.target.value)}
               />
             </label>
-          )}
-          <div className="kv" style={{ borderTop: '1px dashed var(--line)', marginTop: 4 }}>
-            <span>Jami</span>
-            <b className="v">{fmt(grandTotal)}</b>
+            <label className="mb-1">To‘lov turi</label>
+            <div className="chips wrap">
+              {['Nasiya', ...PAY_METHODS].map((m) => (
+                <button
+                  key={m}
+                  type="button"
+                  className={payMethod === m ? 'p' : ''}
+                  onClick={() => {
+                    setPayMethod(m);
+                    if (m === 'Nasiya') setPaidAmt('0');
+                    else setPaidAmt('');
+                  }}
+                >
+                  {m}
+                </button>
+              ))}
+            </div>
+            {payMethod !== 'Nasiya' && (
+              <label>
+                To‘langan summa
+                <input
+                  type="number"
+                  inputMode="decimal"
+                  placeholder={String(grandTotal)}
+                  value={paidAmt}
+                  onChange={(e) => setPaidAmt(e.target.value)}
+                />
+              </label>
+            )}
+            <div className="kv" style={{ borderTop: '1px dashed var(--line)', marginTop: 4 }}>
+              <span>Jami</span>
+              <b className="v">{fmt(grandTotal)}</b>
+            </div>
+            <div className="kv">
+              <span>To‘langan</span>
+              <b className="g">{fmt(paidNum)}</b>
+            </div>
+            <div className="kv">
+              <span>Qarzga qoladi</span>
+              <b className={debtNum > 0 ? 'd' : 'g'}>{fmt(debtNum)}</b>
+            </div>
+            <button
+              type="button"
+              className="big green w-full mt-2"
+              onClick={() => void handleCheckout()}
+              disabled={busy}
+            >
+              ✅ Sotuvni yakunlash
+            </button>
           </div>
-          <div className="kv">
-            <span>To‘langan</span>
-            <b className="g">{fmt(paidNum)}</b>
-          </div>
-          <div className="kv">
-            <span>Qarzga qoladi</span>
-            <b className={debtNum > 0 ? 'd' : 'g'}>{fmt(debtNum)}</b>
-          </div>
-          <button
-            type="button"
-            className="big green w-full mt-2"
-            onClick={() => void handleCheckout()}
-            disabled={busy}
-          >
-            ✅ Sotuvni yakunlash
-          </button>
-        </div>
+        )
       )}
 
-      <h3>Ombordagi yuklar ({prods.length})</h3>
-      {prods.length === 0 ? (
-        <div className="empty">Omborda yuklar yo‘q</div>
-      ) : (
-        <div className="sstock mb-3">
-          {prods.map((p, idx) => {
-            const price = mode === 'w' && p.w ? p.w : p.s || p.c || 0;
-            const inCart = cart.some((x) => x.n.toLowerCase() === p.n.toLowerCase());
-            return (
-              <div key={`${p.n}-${idx}`} className={`srow ${inCart ? 'sel' : ''}`}>
-                <button type="button" className="srow-main" onClick={() => pickProduct(idx, false)}>
-                  <div className="min-w-0">
-                    <b className="block truncate text-[13.5px]">{p.n}</b>
-                    <small>
-                      Mavjud: {p.q} {p.u}
-                    </small>
+      {mode !== 'q' && (
+        <>
+          <h3>Ombordagi yuklar ({prods.length})</h3>
+          {prods.length === 0 ? (
+            <div className="empty">Omborda yuklar yo‘q</div>
+          ) : (
+            <div className="sstock mb-3">
+              {prods.map((p, idx) => {
+                const price = p.s || p.c || 0;
+                const inCart = cart.some((x) => x.n.toLowerCase() === p.n.toLowerCase());
+                return (
+                  <div key={`${p.n}-${idx}`} className={`srow ${inCart ? 'sel' : ''}`}>
+                    <button type="button" className="srow-main" onClick={() => pickProduct(idx, false)}>
+                      <div className="min-w-0">
+                        <b className="block truncate text-[13.5px]">{p.n}</b>
+                        <small>
+                          Mavjud: {p.q} {p.u}
+                        </small>
+                      </div>
+                      <span className="srow-p">{fmt(price)}</span>
+                    </button>
+                    <button type="button" className="srow-add p" onClick={() => pickProduct(idx, true)} aria-label="Qo‘shish">
+                      +
+                    </button>
                   </div>
-                  <span className="srow-p">{fmt(price)}</span>
-                </button>
-                <button type="button" className="srow-add p" onClick={() => pickProduct(idx, true)} aria-label="Qo‘shish">
-                  +
-                </button>
-              </div>
-            );
-          })}
-        </div>
+                );
+              })}
+            </div>
+          )}
+        </>
       )}
 
       <h3 className="mt-4">Sotuv tarixi ({recentSales.length})</h3>
+      {editingSale && (
+        <div className="card2 mb-2.5" style={{ border: '2px solid var(--main)' }}>
+          <div className="top" style={{ marginTop: 0 }}>
+            <b className="text-[14px] v">Chekni tahrirlash {editingSale.no ? `#${editingSale.no}` : ''}</b>
+            <button type="button" onClick={() => setEditingSale(null)}>✕</button>
+          </div>
+          <div className="two">
+            <label>
+              Mijoz
+              <input
+                value={editingSale.who}
+                onChange={(e) => setEditingSale({ ...editingSale, who: e.target.value })}
+              />
+            </label>
+            <label>
+              Telefon
+              <input
+                value={editingSale.phone}
+                onChange={(e) => setEditingSale({ ...editingSale, phone: e.target.value })}
+              />
+            </label>
+          </div>
+          <div className="two">
+            <label>
+              To‘lov usuli
+              <select
+                value={editingSale.m}
+                onChange={(e) => setEditingSale({ ...editingSale, m: e.target.value })}
+              >
+                {PAY_METHODS.map((pm) => (
+                  <option key={pm} value={pm}>{pm}</option>
+                ))}
+              </select>
+            </label>
+            <label>
+              Qarz (nasiya)
+              <input
+                type="text"
+                inputMode="decimal"
+                value={editingSale.debt}
+                onChange={(e) => setEditingSale({ ...editingSale, debt: e.target.value })}
+              />
+            </label>
+          </div>
+          <div className="space-y-1.5 my-2">
+            {editingSale.items.map((it, idx) => (
+              <div
+                key={idx}
+                className="rounded-xl p-2"
+                style={{ background: 'var(--bg)', border: '1px solid var(--line)' }}
+              >
+                <div className="flex gap-1.5 mb-1">
+                  <input
+                    value={it.n}
+                    placeholder="Nomi"
+                    onChange={(e) => {
+                      const next = [...editingSale.items];
+                      next[idx] = { ...it, n: e.target.value };
+                      setEditingSale({ ...editingSale, items: next });
+                    }}
+                    style={{ minHeight: 34, marginBottom: 0, fontSize: 12.5 }}
+                  />
+                  <button
+                    type="button"
+                    className="trash"
+                    style={{ minHeight: 34, padding: '0 8px' }}
+                    onClick={() =>
+                      setEditingSale({
+                        ...editingSale,
+                        items: editingSale.items.filter((_, k) => k !== idx),
+                      })
+                    }
+                  >
+                    🗑
+                  </button>
+                </div>
+                <div className="grid grid-cols-3 gap-1.5">
+                  <input
+                    type="text"
+                    inputMode="decimal"
+                    placeholder="Soni"
+                    value={String(it.q)}
+                    onChange={(e) => {
+                      const next = [...editingSale.items];
+                      next[idx] = { ...it, q: dec(e.target.value) };
+                      setEditingSale({ ...editingSale, items: next });
+                    }}
+                    style={{ minHeight: 32, marginBottom: 0, fontSize: 12 }}
+                  />
+                  <input
+                    type="text"
+                    inputMode="decimal"
+                    placeholder="Narxi"
+                    value={String(it.price)}
+                    onChange={(e) => {
+                      const next = [...editingSale.items];
+                      next[idx] = { ...it, price: dec(e.target.value) };
+                      setEditingSale({ ...editingSale, items: next });
+                    }}
+                    style={{ minHeight: 32, marginBottom: 0, fontSize: 12 }}
+                  />
+                  <input
+                    type="text"
+                    inputMode="decimal"
+                    placeholder="Tan narx"
+                    value={String(it.c || '')}
+                    onChange={(e) => {
+                      const next = [...editingSale.items];
+                      next[idx] = { ...it, c: dec(e.target.value) };
+                      setEditingSale({ ...editingSale, items: next });
+                    }}
+                    style={{ minHeight: 32, marginBottom: 0, fontSize: 12 }}
+                  />
+                </div>
+              </div>
+            ))}
+          </div>
+          <div className="kv mb-2">
+            <small>Yangi jami summa:</small>
+            <b className="g">
+              {fmt(r2(editingSale.items.reduce((s, it) => s + it.q * it.price, 0)))}
+            </b>
+          </div>
+          <div className="two">
+            <button type="button" onClick={() => setEditingSale(null)}>Bekor</button>
+            <button type="button" className="p" disabled={busy} onClick={() => void handleSaveEditedSale()}>
+              Saqlash
+            </button>
+          </div>
+        </div>
+      )}
       {recentSales.length === 0 ? (
         <div className="empty">Hozircha sotuvlar yo‘q</div>
       ) : (
         <div className="mb-3 space-y-1.5">
           {recentSales.map((s) => {
+            const rowKey = `${s.docId}-${s.idx}-${s.no || s.d}`;
             const saleTotal = Number(s.total ?? 0);
             const saleDebt = Number(s.debt ?? 0);
             const saleCost = (s.items || []).reduce((acc, it) => acc + it.q * (it.c || 0), 0);
             const saleMargin = saleCost > 0 ? r2(saleTotal - saleCost) : null;
+            const isConfirming = delKey === rowKey;
             return (
-              <button
-                key={`${s.docId}-${s.idx}-${s.no || s.d}`}
-                type="button"
-                className="op w-full text-left"
-                onClick={() => onOpenInvoice(nkFromSale(s))}
-              >
-                <span className="who min-w-0">
-                  <b className="block truncate">
-                    {s.who || 'Mijozsiz'}
-                    {s.no ? ` · #${s.no}` : ''}
-                  </b>
-                  <small className="block truncate">
-                    {dmy(s.d || '')} · {s.c || `${s.items.length} ta yuk`}
-                  </small>
-                  {saleMargin !== null && (
-                    <small className={saleMargin >= 0 ? 'g' : 'd'}>
-                      Marja: {fmt(saleMargin)}
-                    </small>
-                  )}
-                </span>
-                <span className="r shrink-0 text-right">
-                  <b className="block">{fmt(saleTotal)}</b>
-                  <small className={saleDebt > 0 ? 'd' : 'g'}>
-                    {saleDebt > 0 ? `Qarz: ${nf(saleDebt)}` : s.m || 'Naqd'}
-                  </small>
-                </span>
-              </button>
+              <div key={rowKey} className="space-y-1">
+                <div className="line">
+                  <button
+                    type="button"
+                    className="op w-full text-left"
+                    onClick={() => onOpenInvoice(nkFromSale(s))}
+                  >
+                    <span className="who min-w-0">
+                      <b className="block truncate">
+                        {s.who || 'Mijozsiz'}
+                        {s.no ? ` · #${s.no}` : ''}
+                      </b>
+                      <small className="block truncate">
+                        {dmy(s.d || '')} · {s.c || `${s.items.length} ta yuk`}
+                      </small>
+                      {saleMargin !== null && (
+                        <small className={saleMargin >= 0 ? 'g' : 'd'}>
+                          Marja: {fmt(saleMargin)}
+                        </small>
+                      )}
+                    </span>
+                    <span className="r shrink-0 text-right">
+                      <b className="block">{fmt(saleTotal)}</b>
+                      <small className={saleDebt > 0 ? 'd' : 'g'}>
+                        {saleDebt > 0 ? `Qarz: ${nf(saleDebt)}` : s.m || 'Naqd'}
+                      </small>
+                    </span>
+                  </button>
+                  <button
+                    type="button"
+                    style={{ minHeight: 40, padding: '0 9px', fontSize: 13 }}
+                    aria-label="Chekni tahrirlash"
+                    disabled={busy}
+                    onClick={() =>
+                      setEditingSale({
+                        docId: s.docId,
+                        idx: s.idx,
+                        who: s.who || 'Mijozsiz',
+                        phone: s.phone || '',
+                        debt: String(s.debt ?? 0),
+                        m: s.m || 'Naqd',
+                        items: (s.items || []).map((x) => ({ ...x })),
+                        no: s.no !== undefined ? String(s.no) : undefined,
+                        d: s.d || '',
+                      })
+                    }
+                  >
+                    ✏️
+                  </button>
+                  <button
+                    type="button"
+                    className="trash"
+                    style={{ minHeight: 40, padding: '0 10px' }}
+                    aria-label="Chekni o‘chirish"
+                    disabled={busy}
+                    onClick={() => {
+                      if (!isConfirming) {
+                        setRestoreStockOnDel(true);
+                        setDelKey(rowKey);
+                      } else {
+                        void handleDeleteHistorySale(s);
+                      }
+                    }}
+                  >
+                    {isConfirming ? 'Ha?' : '🗑'}
+                  </button>
+                </div>
+                {isConfirming && (
+                  <div
+                    className="flex items-center justify-between gap-2 px-3 py-1.5 rounded-xl text-[12px]"
+                    style={{ background: 'rgba(244,63,94,0.1)', border: '1px solid rgba(244,63,94,0.4)' }}
+                  >
+                    <label className="flex items-center gap-1.5 cursor-pointer" style={{ flexDirection: 'row', margin: 0 }}>
+                      <input
+                        type="checkbox"
+                        checked={restoreStockOnDel}
+                        onChange={(e) => setRestoreStockOnDel(e.target.checked)}
+                        style={{ width: 16, height: 16, minHeight: 16, margin: 0 }}
+                      />
+                      <span>Omborga qaytarish</span>
+                    </label>
+                    <div className="flex gap-1.5">
+                      <button type="button" style={{ minHeight: 28, padding: '2px 8px', fontSize: 11.5 }} onClick={() => setDelKey('')}>
+                        Bekor
+                      </button>
+                      <button
+                        type="button"
+                        className="d"
+                        style={{ minHeight: 28, padding: '2px 10px', fontSize: 11.5 }}
+                        disabled={busy}
+                        onClick={() => void handleDeleteHistorySale(s)}
+                      >
+                        O‘chirish
+                      </button>
+                    </div>
+                  </div>
+                )}
+              </div>
             );
           })}
         </div>

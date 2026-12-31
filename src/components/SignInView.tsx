@@ -23,7 +23,7 @@ export function SignInView({ hasPendingInvite, onWorkerSessionLogin }: SignInVie
   const urlMode = params?.get('mode') === 'worker' || params?.get('code') ? 'worker' : 'login';
 
   const [authMode, setAuthMode] = useState<AuthMode>(urlMode);
-  const [bizInput, setBizInput] = useState(urlBiz || getSavedBizName());
+  const [bizInput, setBizInput] = useState(urlMode === 'worker' ? urlBiz : urlBiz || getSavedBizName());
   const [pwInput, setPwInput] = useState('');
   const [pw2Input, setPw2Input] = useState('');
   const [workerCodeInput, setWorkerCodeInput] = useState(params?.get('code') || '');
@@ -37,8 +37,17 @@ export function SignInView({ hasPendingInvite, onWorkerSessionLogin }: SignInVie
     setShowConsoleLink(false);
 
     const cleanBiz = bizInput.trim();
-    if (authMode !== 'worker' && !cleanBiz) {
-      setAuthError('Business nomini yozing.');
+    if (!cleanBiz) {
+      setAuthError(
+        authMode === 'worker'
+          ? 'Kompaniya (Business) nomini kiriting.'
+          : 'Business nomini yozing.',
+      );
+      return;
+    }
+
+    if (authMode === 'login' && !pwInput) {
+      setAuthError('Parolni kiriting.');
       return;
     }
 
@@ -68,9 +77,11 @@ export function SignInView({ hasPendingInvite, onWorkerSessionLogin }: SignInVie
       } else if (authMode === 'login') {
         await signInBusiness(cleanBiz, pwInput);
       } else {
-        const session = await workerLogin(workerCodeInput.trim(), cleanBiz || undefined);
+        const cleanedCode = workerCodeInput.replace(/\s+/g, '').trim();
+        const session = await workerLogin(cleanedCode, cleanBiz);
         try {
           if (session.workspaceName) localStorage.setItem('daftarim_biz_name_v1', session.workspaceName);
+          localStorage.setItem('daftarim_last_biz', cleanBiz);
         } catch {
           // ignore
         }
@@ -130,6 +141,7 @@ export function SignInView({ hasPendingInvite, onWorkerSessionLogin }: SignInVie
                 type="button"
                 onClick={() => {
                   setAuthMode(mode);
+                  if (mode === 'worker' && !urlBiz) setBizInput('');
                   setAuthError('');
                   setShowConsoleLink(false);
                 }}
@@ -157,32 +169,47 @@ export function SignInView({ hasPendingInvite, onWorkerSessionLogin }: SignInVie
             <>
               <label className="text-xs font-medium text-[var(--mute)] flex flex-col gap-1">
                 <span className="flex items-center gap-1.5">
+                  <Building2 className="w-3.5 h-3.5 text-[var(--main)]" aria-hidden="true" />
+                  Kompaniya (Business) nomi (majburiy)
+                </span>
+                <div className="relative flex items-center">
+                  <input
+                    type="text"
+                    required
+                    autoFocus={!bizInput}
+                    autoComplete="organization"
+                    value={bizInput}
+                    onChange={(e) => setBizInput(e.target.value)}
+                    placeholder="Masalan, Takoma"
+                    className="w-full m-0 border border-[var(--line)] bg-[var(--bg)] text-[var(--ink)] rounded-xl px-3.5 py-2.5 pr-9 text-sm focus:border-[var(--main)] focus:outline-none"
+                  />
+                  {bizInput && (
+                    <button
+                      type="button"
+                      onClick={() => setBizInput('')}
+                      aria-label="Tozalash"
+                      className="bare absolute right-2 text-xs px-1.5 py-0.5 text-[var(--mute)]"
+                    >
+                      ✕
+                    </button>
+                  )}
+                </div>
+              </label>
+
+              <label className="text-xs font-medium text-[var(--mute)] flex flex-col gap-1">
+                <span className="flex items-center gap-1.5">
                   <UserCheck className="w-3.5 h-3.5 text-[var(--main)]" aria-hidden="true" />
                   Xodim kodi (majburiy)
                 </span>
                 <input
                   type="text"
-                  autoFocus
+                  required
+                  autoFocus={Boolean(bizInput)}
                   autoComplete="off"
                   value={workerCodeInput}
                   onChange={(e) => setWorkerCodeInput(e.target.value)}
                   placeholder="Masalan, 12345678"
                   className="m-0 border-2 border-[var(--main)]/60 bg-[var(--bg)] text-[var(--ink)] rounded-xl px-3.5 py-3 text-lg text-center uppercase tracking-widest font-mono font-bold focus:border-[var(--main)] focus:outline-none"
-                />
-              </label>
-
-              <label className="text-xs font-medium text-[var(--mute)] flex flex-col gap-1">
-                <span className="flex items-center gap-1.5">
-                  <Building2 className="w-3.5 h-3.5 text-[var(--main)]" aria-hidden="true" />
-                  Business nomi (ixtiyoriy)
-                </span>
-                <input
-                  type="text"
-                  autoComplete="organization"
-                  value={bizInput}
-                  onChange={(e) => setBizInput(e.target.value)}
-                  placeholder="Masalan, Takoma"
-                  className="m-0 border border-[var(--line)] bg-[var(--bg)] text-[var(--ink)] rounded-xl px-3.5 py-2.5 text-sm focus:border-[var(--main)] focus:outline-none"
                 />
               </label>
             </>
@@ -264,7 +291,7 @@ export function SignInView({ hasPendingInvite, onWorkerSessionLogin }: SignInVie
 
         <p className="text-[11px] text-[var(--mute)] text-center mt-3 mb-0 leading-relaxed">
           {authMode === 'worker'
-            ? 'Faqat sizga berilgan kodni kiritsangiz kifoya! Business nomi ixtiyoriy.'
+            ? 'Kompaniya (Business) nomi va sizga berilgan xodim kodini kiriting.'
             : 'Bir nechta telefonda bir xil Business nomi va parol bilan kirsangiz, barcha yozuvlar jonli sinxron ishlaydi.'}
         </p>
 
