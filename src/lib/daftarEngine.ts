@@ -1,7 +1,7 @@
 import type { DaftarRecord } from './types';
 
 export type Cur = 'UZS' | 'USD';
-export type PageKey = 'a' | 'b' | 'k' | 'v' | 'p' | 'ord' | 's' | 'y' | 'my';
+export type PageKey = 'a' | 'b' | 'k' | 'v' | 'p' | 'ord' | 's' | 'y' | 'my' | 'chat' | 'ai';
 export type BazaTab = 'm' | 't' | 'me' | 'x';
 export type ProdTab = 'stock' | 'have' | 'orders' | 'hist' | 'aks';
 export type StatTab = 'f' | 'k' | 'm' | 't' | 'me' | 'x' | 'p' | 'tm';

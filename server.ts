@@ -4,6 +4,24 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import dotenv from 'dotenv';
 import { requireAuth, type AuthRequest } from './src/middleware/auth.ts';
+import { adminAuth } from './src/lib/firebase-admin.ts';
+import {
+  deleteChatMessage,
+  getChatAttachment,
+  getChatMessageById,
+  insertChatMessage,
+  listChatMessages,
+  listChatThreads,
+  markChatThreadRead,
+  type ChatMsgType,
+  type ChatSenderRole,
+} from './src/db/chat.ts';
+import {
+  GeminiConfigError,
+  runDaftarAgent,
+  type AgentHistoryItem,
+  type AgentKind,
+} from './src/lib/geminiServer.ts';
 import {
   ensureWorkspaceMembership,
   findWorkerCodeConflict,
@@ -21,7 +39,7 @@ dotenv.config();
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const app = express();
-app.use(express.json({ limit: '5mb' }));
+app.use(express.json({ limit: '14mb' }));
 
 // Worker session signing key (reads SESSION_SECRET env var, falls back to per-process CSPRNG)
 const WORKER_SESSION_SECRET =
@@ -672,6 +690,472 @@ app.get('/api/sync/workspace/:workspaceId', requireAuth, async (req: AuthRequest
     console.error('Fetch workspace snapshots failed:', error);
     const message = error instanceof Error ? error.message : 'Sync failed';
     res.status(500).json({ error: message });
+  }
+});
+
+// ---- Authenticated actor resolution for Telegram-style employee chat ----
+interface ChatActor {
+  role: ChatSenderRole;
+  workspaceId: string;
+  senderName: string;
+  workerRecordId?: string;
+  fromCookie: boolean;
+}
+
+const ALLOWED_CHAT_MIMES = new Set([
+  'image/jpeg',
+  'image/png',
+  'image/webp',
+  'image/gif',
+  'audio/webm',
+  'audio/ogg',
+  'audio/mp4',
+  'audio/mpeg',
+  'audio/mp3',
+  'audio/wav',
+  'audio/x-m4a',
+  'audio/aac',
+  'video/webm',
+  'video/mp4',
+  'video/quicktime',
+  'application/pdf',
+  'text/plain',
+  'text/csv',
+  'application/msword',
+  'application/vnd.openxmlformats-officedocument.wordprocessingml.document',
+  'application/vnd.ms-excel',
+  'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
+  'application/zip',
+  'application/x-zip-compressed',
+]);
+
+const ALLOWED_AGENT_AUDIO_MIMES = new Set([
+  'audio/webm',
+  'audio/ogg',
+  'audio/mp4',
+  'audio/mpeg',
+  'audio/mp3',
+  'audio/wav',
+  'audio/x-m4a',
+  'audio/aac',
+]);
+
+const INLINE_SAFE_MIMES = new Set([
+  'image/jpeg',
+  'image/png',
+  'image/webp',
+  'image/gif',
+  'audio/webm',
+  'audio/ogg',
+  'audio/mp4',
+  'audio/mpeg',
+  'audio/mp3',
+  'audio/wav',
+  'audio/x-m4a',
+  'audio/aac',
+  'video/webm',
+  'video/mp4',
+  'video/quicktime',
+]);
+
+const MAX_ATTACHMENT_BYTES = 8 * 1024 * 1024;
+const MAX_AGENT_AUDIO_BYTES = 6 * 1024 * 1024;
+
+const normalizeMime = (raw: string): string => raw.split(';')[0].trim().toLowerCase();
+
+const sanitizeFileName = (raw: string): string => {
+  const base = raw
+    .replace(/[/\\]/g, '_')
+    .replace(/[\r\n\0<>:"|?*]/g, '')
+    .trim();
+  return (base || 'file').slice(0, 120);
+};
+
+async function resolveChatActor(req: Request, explicitWorkspaceId?: string): Promise<ChatActor | null> {
+  const authHeader = req.headers.authorization;
+  if (authHeader?.startsWith('Bearer ')) {
+    const token = authHeader.slice(7).trim();
+    // 2-segment token => worker HMAC token; 3-segment JWT => Firebase ID token
+    if (token && token.split('.').length === 3) {
+      try {
+        const decoded = await adminAuth.verifyIdToken(token);
+        const wsId = String(
+          explicitWorkspaceId ||
+            (req.query.workspaceId as string) ||
+            (req.body as { workspaceId?: string } | undefined)?.workspaceId ||
+            '',
+        ).trim();
+        if (!wsId || !/^[A-Za-z0-9_-]+$/.test(wsId)) return null;
+        const email = decoded.email ?? '';
+        const displayName = String(decoded.name || email.split('@')[0] || 'Rahbar').slice(0, 120);
+        const userRow = await getOrCreateUser(decoded.uid, email, displayName);
+        const member = await isWorkspaceMember(wsId, userRow.id);
+        if (!member) return null;
+        return {
+          role: 'owner',
+          workspaceId: wsId,
+          senderName: displayName,
+          fromCookie: false,
+        };
+      } catch {
+        return null;
+      }
+    }
+  }
+
+  const authW = await resolveAuthenticatedWorker(req);
+  if (!authW) return null;
+  return {
+    role: 'worker',
+    workspaceId: authW.session.wid,
+    senderName: authW.workerName,
+    workerRecordId: authW.session.rid,
+    fromCookie: authW.fromCookie,
+  };
+}
+
+// List chat threads (owner: all workers in workspace; worker: own thread only)
+app.get('/api/chat/threads', async (req, res) => {
+  try {
+    const actor = await resolveChatActor(req);
+    if (!actor) {
+      res.status(401).json({ error: 'Unauthorized' });
+      return;
+    }
+    const result = await listChatThreads(
+      actor.workspaceId,
+      actor.role,
+      actor.role === 'worker' ? actor.workerRecordId : undefined,
+    );
+    res.json(result);
+  } catch (error) {
+    console.error('List chat threads failed:', error);
+    res.status(500).json({ error: 'Xabarlar ro‘yxatini yuklab bo‘lmadi' });
+  }
+});
+
+// Get messages in a specific worker thread
+app.get('/api/chat/messages/:workerRecordId', async (req, res) => {
+  try {
+    const actor = await resolveChatActor(req);
+    if (!actor) {
+      res.status(401).json({ error: 'Unauthorized' });
+      return;
+    }
+    const workerRecordId = String(req.params.workerRecordId || '').trim();
+    if (!workerRecordId || !/^[A-Za-z0-9_-]+$/.test(workerRecordId)) {
+      res.status(400).json({ error: 'Invalid worker ID' });
+      return;
+    }
+    if (actor.role === 'worker' && actor.workerRecordId !== workerRecordId) {
+      res.status(403).json({ error: 'Forbidden' });
+      return;
+    }
+    const messages = await listChatMessages(actor.workspaceId, workerRecordId, 250);
+    res.json({ messages });
+  } catch (error) {
+    console.error('List chat messages failed:', error);
+    res.status(500).json({ error: 'Xabarlarni yuklab bo‘lmadi' });
+  }
+});
+
+// Send a Telegram-style message (text, voice, image, video, or file)
+app.post('/api/chat/messages/:workerRecordId', async (req, res) => {
+  try {
+    const actor = await resolveChatActor(req);
+    if (!actor) {
+      res.status(401).json({ error: 'Unauthorized' });
+      return;
+    }
+    if (actor.fromCookie && !checkCookieCsrf(req)) {
+      res.status(403).json({ error: 'CSRF check failed' });
+      return;
+    }
+    const workerRecordId = String(req.params.workerRecordId || '').trim();
+    if (!workerRecordId || !/^[A-Za-z0-9_-]+$/.test(workerRecordId)) {
+      res.status(400).json({ error: 'Invalid worker ID' });
+      return;
+    }
+    if (actor.role === 'worker' && actor.workerRecordId !== workerRecordId) {
+      res.status(403).json({ error: 'Forbidden' });
+      return;
+    }
+
+    const body = req.body as {
+      msgType?: unknown;
+      text?: unknown;
+      durationSec?: unknown;
+      replyToId?: unknown;
+      replyPreview?: unknown;
+      attachment?: {
+        mimeType?: unknown;
+        fileName?: unknown;
+        dataBase64?: unknown;
+      };
+    };
+
+    const rawType = typeof body.msgType === 'string' ? body.msgType : 'text';
+    const msgType: ChatMsgType = ['text', 'voice', 'image', 'video', 'file'].includes(rawType)
+      ? (rawType as ChatMsgType)
+      : 'text';
+    const text = typeof body.text === 'string' ? body.text.trim().slice(0, 4000) : '';
+    const durationSec =
+      typeof body.durationSec === 'number' && Number.isFinite(body.durationSec) && body.durationSec >= 0
+        ? Math.min(3600, Math.round(body.durationSec))
+        : null;
+    const replyToId = typeof body.replyToId === 'string' ? body.replyToId.trim().slice(0, 80) : null;
+    const replyPreview = typeof body.replyPreview === 'string' ? body.replyPreview.trim().slice(0, 140) : null;
+
+    let validatedAttachment: {
+      mimeType: string;
+      fileName: string;
+      size: number;
+      dataBase64: string;
+    } | null = null;
+
+    if (body.attachment && typeof body.attachment === 'object') {
+      const mime = normalizeMime(String(body.attachment.mimeType || ''));
+      if (!ALLOWED_CHAT_MIMES.has(mime)) {
+        res.status(400).json({ error: 'Bu fayl turini yuborib bo‘lmaydi.' });
+        return;
+      }
+      const rawB64 = String(body.attachment.dataBase64 || '').replace(/^data:[^;]+;base64,/, '').trim();
+      if (!rawB64) {
+        res.status(400).json({ error: 'Fayl ma’lumoti bo‘sh.' });
+        return;
+      }
+      const estBytes = Math.floor((rawB64.length * 3) / 4);
+      if (estBytes > MAX_ATTACHMENT_BYTES) {
+        res.status(413).json({ error: 'Fayl hajmi 8 MB dan oshmasligi kerak.' });
+        return;
+      }
+      validatedAttachment = {
+        mimeType: mime,
+        fileName: sanitizeFileName(String(body.attachment.fileName || 'file')),
+        size: estBytes,
+        dataBase64: rawB64,
+      };
+    }
+
+    if (!text && !validatedAttachment) {
+      res.status(400).json({ error: 'Xabar matni yoki fayl kiriting.' });
+      return;
+    }
+
+    const message = await insertChatMessage({
+      workspaceId: actor.workspaceId,
+      workerRecordId,
+      senderRole: actor.role,
+      senderName: actor.senderName,
+      msgType: validatedAttachment ? msgType : 'text',
+      text,
+      durationSec,
+      replyToId,
+      replyPreview,
+      attachment: validatedAttachment,
+    });
+    res.status(201).json({ message });
+  } catch (error) {
+    console.error('Send chat message failed:', error);
+    res.status(500).json({ error: 'Xabar yuborishda xatolik yuz berdi' });
+  }
+});
+
+// Mark thread read for caller's role
+app.post('/api/chat/read/:workerRecordId', async (req, res) => {
+  try {
+    const actor = await resolveChatActor(req);
+    if (!actor) {
+      res.status(401).json({ error: 'Unauthorized' });
+      return;
+    }
+    if (actor.fromCookie && !checkCookieCsrf(req)) {
+      res.status(403).json({ error: 'CSRF check failed' });
+      return;
+    }
+    const workerRecordId = String(req.params.workerRecordId || '').trim();
+    if (!workerRecordId || !/^[A-Za-z0-9_-]+$/.test(workerRecordId)) {
+      res.status(400).json({ error: 'Invalid worker ID' });
+      return;
+    }
+    if (actor.role === 'worker' && actor.workerRecordId !== workerRecordId) {
+      res.status(403).json({ error: 'Forbidden' });
+      return;
+    }
+    await markChatThreadRead(actor.workspaceId, workerRecordId, actor.role);
+    res.json({ ok: true });
+  } catch (error) {
+    console.error('Mark chat read failed:', error);
+    res.status(500).json({ error: 'Failed to update read status' });
+  }
+});
+
+// Delete a message (owner can delete any in workspace; worker can delete own only)
+app.delete('/api/chat/messages/:messageId', async (req, res) => {
+  try {
+    const actor = await resolveChatActor(req);
+    if (!actor) {
+      res.status(401).json({ error: 'Unauthorized' });
+      return;
+    }
+    if (actor.fromCookie && !checkCookieCsrf(req)) {
+      res.status(403).json({ error: 'CSRF check failed' });
+      return;
+    }
+    const messageId = String(req.params.messageId || '').trim();
+    if (!messageId || !/^[A-Za-z0-9_-]+$/.test(messageId)) {
+      res.status(400).json({ error: 'Invalid message ID' });
+      return;
+    }
+    const existing = await getChatMessageById(messageId);
+    if (!existing || existing.workspaceId !== actor.workspaceId) {
+      res.status(404).json({ error: 'Xabar topilmadi' });
+      return;
+    }
+    if (
+      actor.role === 'worker' &&
+      (existing.workerRecordId !== actor.workerRecordId || existing.senderRole !== 'worker')
+    ) {
+      res.status(403).json({ error: 'Faqat o‘z xabaringizni o‘chirish mumkin' });
+      return;
+    }
+    await deleteChatMessage(messageId, actor.workspaceId);
+    res.json({ ok: true });
+  } catch (error) {
+    console.error('Delete chat message failed:', error);
+    res.status(500).json({ error: 'Xabarni o‘chirib bo‘lmadi' });
+  }
+});
+
+// Serve authorized chat attachments safely
+app.get('/api/chat/attachment/:attachmentId', async (req, res) => {
+  try {
+    const actor = await resolveChatActor(req);
+    if (!actor) {
+      res.status(401).json({ error: 'Unauthorized' });
+      return;
+    }
+    const attachmentId = String(req.params.attachmentId || '').trim();
+    if (!attachmentId || !/^[A-Za-z0-9_-]+$/.test(attachmentId)) {
+      res.status(400).json({ error: 'Invalid attachment ID' });
+      return;
+    }
+    const row = await getChatAttachment(attachmentId, actor.workspaceId);
+    if (!row) {
+      res.status(404).json({ error: 'Attachment not found' });
+      return;
+    }
+    if (actor.role === 'worker' && row.workerRecordId !== actor.workerRecordId) {
+      res.status(403).json({ error: 'Forbidden' });
+      return;
+    }
+    const safeMime = ALLOWED_CHAT_MIMES.has(row.mimeType) ? row.mimeType : 'application/octet-stream';
+    const isInline = INLINE_SAFE_MIMES.has(safeMime);
+    const buf = Buffer.from(row.dataBase64, 'base64');
+    res.setHeader('Content-Type', safeMime);
+    res.setHeader('X-Content-Type-Options', 'nosniff');
+    res.setHeader('Cache-Control', 'private, max-age=3600');
+    res.setHeader(
+      'Content-Disposition',
+      `${isInline ? 'inline' : 'attachment'}; filename="${sanitizeFileName(row.fileName)}"`,
+    );
+    res.send(buf);
+  } catch (error) {
+    console.error('Serve chat attachment failed:', error);
+    res.status(500).json({ error: 'Faylni yuklab bo‘lmadi' });
+  }
+});
+
+// ---- Multilingual Business AI Agents (owner-authenticated, server-side Gemini) ----
+app.post('/api/agents/chat', requireAuth, async (req: AuthRequest, res) => {
+  try {
+    const uid = req.user!.uid;
+    const email = req.user!.email ?? '';
+    const displayName = String(req.user!.name || email.split('@')[0] || 'Rahbar').slice(0, 120);
+    const body = req.body as {
+      workspaceId?: unknown;
+      agent?: unknown;
+      message?: unknown;
+      audioBase64?: unknown;
+      audioMime?: unknown;
+      history?: unknown;
+      contextSnapshot?: unknown;
+    };
+
+    const workspaceId = typeof body.workspaceId === 'string' ? body.workspaceId.trim().slice(0, 128) : '';
+    if (!workspaceId || !/^[A-Za-z0-9_-]+$/.test(workspaceId)) {
+      res.status(400).json({ error: 'Invalid workspace ID' });
+      return;
+    }
+    const userRow = await getOrCreateUser(uid, email, displayName);
+    const member = await isWorkspaceMember(workspaceId, userRow.id);
+    if (!member) {
+      res.status(403).json({ error: 'Forbidden' });
+      return;
+    }
+
+    const rawAgent = String(body.agent || 'ops');
+    const agent: AgentKind = ['ops', 'stats', 'tasks'].includes(rawAgent)
+      ? (rawAgent as AgentKind)
+      : 'ops';
+    const message = typeof body.message === 'string' ? body.message.trim().slice(0, 3000) : '';
+
+    let audioBase64: string | undefined;
+    let audioMime: string | undefined;
+    if (typeof body.audioBase64 === 'string' && body.audioBase64.trim()) {
+      const normalized = normalizeMime(String(body.audioMime || 'audio/webm'));
+      if (!ALLOWED_AGENT_AUDIO_MIMES.has(normalized)) {
+        res.status(400).json({ error: 'Audio formati qo‘llab-quvvatlanmaydi.' });
+        return;
+      }
+      const cleanB64 = body.audioBase64.replace(/^data:[^;]+;base64,/, '').trim();
+      if (Math.floor((cleanB64.length * 3) / 4) > MAX_AGENT_AUDIO_BYTES) {
+        res.status(413).json({ error: 'Ovozli xabar juda katta (maks 6 MB).' });
+        return;
+      }
+      audioBase64 = cleanB64;
+      audioMime = normalized;
+    }
+
+    if (!message && !audioBase64) {
+      res.status(400).json({ error: 'Matn yoki ovozli xabar yuboring.' });
+      return;
+    }
+
+    const history: AgentHistoryItem[] = Array.isArray(body.history)
+      ? body.history
+          .slice(-8)
+          .filter((h): h is { role: unknown; text: unknown } => Boolean(h && typeof h === 'object'))
+          .map((h) => ({
+            role: h.role === 'assistant' ? ('assistant' as const) : ('user' as const),
+            text: String(h.text || '').slice(0, 600),
+          }))
+      : [];
+
+    const contextSnapshot =
+      body.contextSnapshot && typeof body.contextSnapshot === 'object' && !Array.isArray(body.contextSnapshot)
+        ? (body.contextSnapshot as Record<string, unknown>)
+        : {};
+
+    const todayIso = new Date().toISOString().slice(0, 10);
+    const result = await runDaftarAgent({
+      agent,
+      message,
+      audioBase64,
+      audioMime,
+      history,
+      contextSnapshot,
+      todayIso,
+    });
+    res.json(result);
+  } catch (error) {
+    if (error instanceof GeminiConfigError) {
+      res.status(error.status).json({ error: error.message });
+      return;
+    }
+    console.error('AI agent error:', error);
+    const msg = error instanceof Error ? error.message : 'AI agent bilan bog‘lanib bo‘lmadi';
+    res.status(500).json({ error: msg });
   }
 });
 

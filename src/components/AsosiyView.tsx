@@ -24,6 +24,7 @@ import type { DaftarRecord } from '../lib/types';
 interface AsosiyViewProps {
   workspaceName: string;
   records: DaftarRecord[];
+  unreadChatCount?: number;
   onOpenSettings: () => void;
   onOpenBazaTab: (tab: BazaTab) => void;
   onOpenPerson: (id: string) => void;
@@ -34,6 +35,7 @@ interface AsosiyViewProps {
 export function AsosiyView({
   workspaceName,
   records,
+  unreadChatCount = 0,
   onOpenSettings,
   onOpenBazaTab,
   onOpenPerson,
@@ -88,7 +90,21 @@ export function AsosiyView({
         ⚙️ {workspaceName}: sozlamalar
       </button>
 
-      <h1>Daftarim</h1>
+      <div className="flex items-center justify-between gap-2 mb-1">
+        <h1 className="m-0">Daftarim</h1>
+        <button
+          type="button"
+          className="bare rounded-xl px-3 py-1.5 text-[13px] font-bold text-white flex items-center gap-1.5 shrink-0"
+          style={{
+            background: 'linear-gradient(135deg, #6a35e8, #2f6fe0)',
+            boxShadow: '0 4px 14px rgba(106, 53, 232, 0.35)',
+          }}
+          onClick={() => onNavigate('ai')}
+        >
+          <span>✨</span>
+          <span>Agentlar</span>
+        </button>
+      </div>
 
       <input
         type="text"
@@ -181,40 +197,76 @@ export function AsosiyView({
         </button>
       </div>
 
-      {/* Yordamchi incoming messages card below Kassa & Ombor stats */}
-      <button
-        type="button"
-        className="op w-full my-2 text-left"
-        style={
-          pendingYordamchi.length > 0
-            ? {
-                border: '1.5px solid #f43f5e',
-                background: 'rgba(244, 63, 94, 0.08)',
-              }
-            : undefined
-        }
-        onClick={() => onNavigate('y')}
-      >
-        <span className="who">
-          <b>
-            📩 Yordamchi xabarlari ›
-          </b>
-          <small>
-            {pendingYordamchi.length > 0
-              ? `Oxirgisi: ${pendingYordamchi[0].workerName} · ${pendingYordamchi[0].items.length} ta yozuv`
-              : 'Yangi xabarlar yo‘q — bo‘limni ochish'}
-          </small>
-        </span>
-        <span
-          className={`r shrink-0 font-bold text-[12px] px-2.5 py-1 rounded-full ${
-            pendingYordamchi.length > 0
-              ? 'bg-[#f43f5e] text-white'
-              : 'bg-[var(--bg)] text-[var(--mute)] border border-[var(--line)]'
-          }`}
+      {/* Side-by-side 50/50 Yordamchi xabarlari & Xodimlardan xabar */}
+      <div className="grid grid-cols-2 gap-2 my-2">
+        <button
+          type="button"
+          className="op w-full text-left flex-col items-start gap-1.5"
+          style={{
+            padding: '10px 11px',
+            margin: 0,
+            ...(pendingYordamchi.length > 0
+              ? {
+                  border: '1.5px solid #f43f5e',
+                  background: 'rgba(244, 63, 94, 0.08)',
+                }
+              : {}),
+          }}
+          onClick={() => onNavigate('y')}
         >
-          {pendingYordamchi.length} ta
-        </span>
-      </button>
+          <div className="w-full flex items-center justify-between gap-1">
+            <b className="text-[12.5px] leading-tight truncate">📩 Yordamchi</b>
+            <span
+              className={`shrink-0 font-bold text-[10.5px] px-1.5 py-0.5 rounded-full ${
+                pendingYordamchi.length > 0
+                  ? 'bg-[#f43f5e] text-white'
+                  : 'bg-[var(--bg)] text-[var(--mute)] border border-[var(--line)]'
+              }`}
+            >
+              {pendingYordamchi.length}
+            </span>
+          </div>
+          <small className="text-[10.5px] leading-tight truncate w-full">
+            {pendingYordamchi.length > 0
+              ? `${pendingYordamchi[0].workerName}`
+              : 'Yangi xabar yo‘q'}
+          </small>
+        </button>
+
+        <button
+          type="button"
+          className="op w-full text-left flex-col items-start gap-1.5"
+          style={{
+            padding: '10px 11px',
+            margin: 0,
+            ...(unreadChatCount > 0
+              ? {
+                  border: '1.5px solid var(--main)',
+                  background: 'rgba(106, 53, 232, 0.12)',
+                }
+              : {}),
+          }}
+          onClick={() => onNavigate('chat')}
+        >
+          <div className="w-full flex items-center justify-between gap-1">
+            <b className="text-[12.5px] leading-tight truncate">💬 Xodimlar</b>
+            <span
+              className={`shrink-0 font-bold text-[10.5px] px-1.5 py-0.5 rounded-full ${
+                unreadChatCount > 0
+                  ? 'bg-[var(--main)] text-white'
+                  : 'bg-[var(--bg)] text-[var(--mute)] border border-[var(--line)]'
+              }`}
+            >
+              {unreadChatCount}
+            </span>
+          </div>
+          <small className="text-[10.5px] leading-tight truncate w-full">
+            {unreadChatCount > 0
+              ? `${unreadChatCount} ta yangi xabar`
+              : 'Xodimlardan xabar'}
+          </small>
+        </button>
+      </div>
 
       {/* Compact side-by-side Farq & Sof holat matching Kassa & Ombor */}
       <div className="sum mt-2">

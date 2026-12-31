@@ -35,6 +35,8 @@ interface WorkerDetailViewProps {
   allRecords?: DaftarRecord[];
   isOwner?: boolean;
   businessName?: string;
+  unreadChatCount?: number;
+  onOpenChat?: (workerId: string) => void;
   onSaveRecord?: (id: string, payload: Record<string, unknown>) => Promise<void>;
   onBack: () => void;
   onNotify: (msg: string) => void;
@@ -51,6 +53,8 @@ export function WorkerDetailView({
   allRecords,
   isOwner = true,
   businessName = '',
+  unreadChatCount = 0,
+  onOpenChat,
   onSaveRecord,
   onBack,
   onNotify,
@@ -1199,6 +1203,33 @@ export function WorkerDetailView({
           </small>
         </div>
       </div>
+
+      {/* Telegram-style chat button */}
+      {onOpenChat && (
+        <button
+          type="button"
+          className="op w-full my-2 text-left"
+          style={{
+            background: 'linear-gradient(135deg, rgba(106, 53, 232, 0.2), rgba(47, 111, 224, 0.14))',
+            border: unreadChatCount > 0 ? '1.5px solid #f43f5e' : '1.5px solid var(--main)',
+          }}
+          onClick={() => onOpenChat(worker.id)}
+        >
+          <span className="who">
+            <b className="text-[13.5px]">
+              {isOwner ? `💬 ${worker.n || 'Xodim'} bilan yozishish ›` : '💬 Rahbar bilan xabarlashish ›'}
+            </b>
+            <small>
+              Matn, ovozli xabar, rasm, video va fayl yuborish
+            </small>
+          </span>
+          {unreadChatCount > 0 && (
+            <span className="r shrink-0 font-bold text-[11.5px] px-2.5 py-1 rounded-full bg-[#f43f5e] text-white">
+              {unreadChatCount}
+            </span>
+          )}
+        </button>
+      )}
 
       {/* Compact Personal Dashboard KPI strip (immediately visible for workers) */}
       {!isOwner && (

@@ -14,6 +14,9 @@ import {
 import { getSavedBizName, getSavedWorkerCode, isWorkerEmail } from './lib/bizAuth';
 import { auth } from './lib/firebase';
 import {
+  fetchChatThreads,
+} from './lib/chatClient';
+import {
   fetchWorkerRecords,
   fetchWorkerSession,
   fetchWorkspaceSnapshots,
@@ -44,9 +47,11 @@ import type {
   WorkspaceInvite,
   WorkspaceMember,
 } from './lib/types';
+import { AgentsView } from './components/AgentsView';
 import { AsosiyView } from './components/AsosiyView';
 import { BazaView } from './components/BazaView';
 import { CashboxView } from './components/CashboxView';
+import { ChatView } from './components/ChatView';
 import { ErrorBoundary } from './components/ErrorBoundary';
 import { InvoiceView } from './components/InvoiceView';
 import { PersonDetailView } from './components/PersonDetailView';
@@ -146,6 +151,8 @@ export function App() {
   const [tool, setTool] = useState<ToolKey>(null);
   const [menuOpen, setMenuOpen] = useState(false);
   const [prefillSale, setPrefillSale] = useState<PrefillSale | null>(null);
+  const [chatTargetWorkerId, setChatTargetWorkerId] = useState<string | null>(null);
+  const [unreadChatCount, setUnreadChatCount] = useState(0);
 
   // Add person modal
   const [addKind, setAddKind] = useState<'m' | 't' | 'x' | null>(null);
@@ -271,7 +278,7 @@ export function App() {
       // ignore
     }
     const firstAllowed =
-      (['y', 'a', 'b', 'k', 'v', 'p', 's'] as Array<Exclude<PageKey, 'my' | 'ord'>>).find(
+      (['y', 'a', 'b', 'k', 'v', 'p', 's'] as Array<Exclude<PageKey, 'my' | 'ord' | 'chat' | 'ai'>>).find(
         (k) => ws.perms[k],
       ) || 'my';
     setPage(firstAllowed);
@@ -660,11 +667,24 @@ export function App() {
 
   const handleNavigate = (next: PageKey) => {
     setPage(next);
+    if (next === 'chat' && isOwner) {
+      setChatTargetWorkerId(null);
+    }
     setOpenPersonId(null);
     setInvoice(null);
     setReportKey(null);
     setTool(null);
     setMenuOpen(false);
+    window.scrollTo({ top: 0 });
+  };
+
+  const handleOpenChatWithWorker = (workerId: string) => {
+    setChatTargetWorkerId(workerId);
+    setOpenPersonId(null);
+    setInvoice(null);
+    setReportKey(null);
+    setTool(null);
+    setPage('chat');
     window.scrollTo({ top: 0 });
   };
 
@@ -852,12 +872,40 @@ export function App() {
     };
   }, [isOwner, user, workspaceId]);
 
+  // Poll unread Telegram-style chat messages quietly for owner & worker
+  useEffect(() => {
+    if (!workspaceId || (!user && !workerSession)) return;
+    let active = true;
+    const pollUnread = async () => {
+      const res = await fetchChatThreads({
+        workspaceId,
+        workerToken: isOwner ? null : workerSession?.token || null,
+      });
+      if (active) setUnreadChatCount(res.totalUnread);
+    };
+    void pollUnread();
+    const timer = setInterval(() => {
+      if (document.visibilityState === 'visible') void pollUnread();
+    }, 10000);
+    return () => {
+      active = false;
+      clearInterval(timer);
+    };
+  }, [workspaceId, user, workerSession?.token, isOwner]);
+
   useEffect(() => {
     if ((!user && !workerSession) || isOwner || !workspaceId) return;
-    const allowedPage = (k: PageKey) => (k === 'my' ? true : k === 'ord' ? workerPerms.p : workerPerms[k]);
+    const allowedPage = (k: PageKey) =>
+      k === 'my' || k === 'chat'
+        ? true
+        : k === 'ai'
+          ? false
+          : k === 'ord'
+            ? workerPerms.p
+            : workerPerms[k];
     if (!allowedPage(page)) {
       const firstAllowed =
-        (['y', 'a', 'b', 'k', 'v', 'p', 's'] as Array<Exclude<PageKey, 'my' | 'ord'>>).find(
+        (['y', 'a', 'b', 'k', 'v', 'p', 's'] as Array<Exclude<PageKey, 'my' | 'ord' | 'chat' | 'ai'>>).find(
           (k) => workerPerms[k],
         ) || 'my';
       setPage(firstAllowed);
@@ -1081,7 +1129,11 @@ export function App() {
     ? navItems
     : [
         ...navItems.filter((item) =>
-          item.key === 'my' ? false : item.key === 'ord' ? workerPerms.p : workerPerms[item.key],
+          item.key === 'my' || item.key === 'chat' || item.key === 'ai'
+            ? false
+            : item.key === 'ord'
+              ? workerPerms.p
+              : workerPerms[item.key],
         ),
         workerPersonalNavItem,
       ];
@@ -1147,6 +1199,8 @@ export function App() {
                   allRecords={records}
                   isOwner={isOwner}
                   businessName={workspaceName}
+                  unreadChatCount={isOwner ? 0 : unreadChatCount}
+                  onOpenChat={handleOpenChatWithWorker}
                   onSaveRecord={handleSaveRecord}
                   onBack={() => setOpenPersonId(null)}
                   onNotify={notify}
@@ -1174,6 +1228,7 @@ export function App() {
                   <AsosiyView
                     workspaceName={workspaceName}
                     records={records}
+                    unreadChatCount={unreadChatCount}
                     onOpenSettings={() => setTool('set')}
                     onOpenBazaTab={handleOpenBazaTab}
                     onOpenPerson={(id) => setOpenPersonId(id)}
@@ -1274,6 +1329,8 @@ export function App() {
                       allRecords={records}
                       isOwner={false}
                       businessName={workspaceName}
+                      unreadChatCount={unreadChatCount}
+                      onOpenChat={handleOpenChatWithWorker}
                       onSaveRecord={handleSaveRecord}
                       onBack={() => handleNavigate(workerPerms.y ? 'y' : 'my')}
                       onNotify={notify}
@@ -1286,6 +1343,33 @@ export function App() {
                       </small>
                     </div>
                   )
+                )}
+                {page === 'chat' && (
+                  <ChatView
+                    workspaceId={workspaceId}
+                    businessName={workspaceName}
+                    isOwner={isOwner}
+                    workerToken={workerSession?.token || null}
+                    workers={records.filter((r) => r.k === 'x')}
+                    initialWorkerId={
+                      isOwner
+                        ? chatTargetWorkerId
+                        : currentWorker?.id || workerSession?.workerRecordId || null
+                    }
+                    onBack={() => handleNavigate(isOwner ? 'a' : 'my')}
+                    onUnreadChange={setUnreadChatCount}
+                    onNotify={notify}
+                  />
+                )}
+                {page === 'ai' && isOwner && (
+                  <AgentsView
+                    workspaceId={workspaceId}
+                    workspaceName={workspaceName}
+                    records={records}
+                    onSaveRecord={handleSaveRecord}
+                    onBack={() => handleNavigate('a')}
+                    onNotify={notify}
+                  />
                 )}
               </>
             )}
